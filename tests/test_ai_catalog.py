@@ -57,17 +57,62 @@ def test_rows_carry_human_labels_and_tier_metadata():
     assert by_id["small"]["tier"] == "low"
 
 
-def test_non_chat_and_failed_rows_are_not_offered():
+def test_non_chat_and_non_active_rows_are_not_offered():
     ranked = catalog.rank_models(
         [
             _row("chat", "high"),
-            _row("slow-but-usable", "high", status="slow"),
-            _row("untested", "low", status="untested"),
+            _row("slow", "high", status="slow"),
+            _row("rate-limited", "low", status="untested"),
+            _row("failed", "high", status="failed"),
             _row("image", "high", endpoint="image.generation"),
-            _row("dead", "high", status="failed"),
         ]
     )
-    assert ranked == ["chat", "slow-but-usable", "untested"]
+    assert ranked == ["chat"]
+
+
+def test_a_missing_status_is_treated_as_active():
+    ranked = catalog.rank_models([{"id": "openai-style"}, _row("active", "low")])
+    assert ranked == ["active", "openai-style"]
+
+
+def test_an_all_rate_limited_catalog_stays_empty():
+    ranked = catalog.rank_models(
+        [
+            _row("one", "high", status="untested"),
+            _row("two", "medium", status="slow"),
+            _row("three", "low", status="failed"),
+        ]
+    )
+    # Never re-add unusable rows just to avoid an empty list.
+    assert ranked == []
+
+
+def test_fallback_pool_puts_active_first_then_rate_limited_without_failed():
+    ranked = catalog.rank_models(
+        [
+            _row("failed", "high", status="failed"),
+            _row("rate-limited", "high", status="untested"),
+            _row("active-low", "low"),
+            _row("active-high", "high"),
+            _row("slow", "medium", status="slow"),
+        ],
+        include_inactive=True,
+    )
+    # Active rows first; the rest are still tried as a last resort; failed
+    # rows the gateway already rejected are never sent a request.
+    assert ranked == ["active-high", "active-low", "rate-limited", "slow"]
+
+
+def test_fetch_fallback_models_uses_the_full_pool(monkeypatch):
+    async def fake_catalog(api_key, base_url):
+        return [
+            _row("rate-limited", "high", status="untested"),
+            _row("active", "low"),
+        ]
+
+    monkeypatch.setattr(catalog, "fetch_catalog", fake_catalog)
+    ids = asyncio.run(catalog.fetch_fallback_models("any", "http://x/v1"))
+    assert ids == ["active", "rate-limited"]
 
 
 def test_fetch_model_rows_reads_the_endpoint(monkeypatch):

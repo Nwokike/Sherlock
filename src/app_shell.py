@@ -277,10 +277,14 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                         if not markdown:
                             raise RuntimeError("No results to analyse")
 
-                        # Every router model is selectable; the stored pick
-                        # is tried first, then the rest of the ranked catalog
-                        # (free tiers rate-limit independently).
-                        from services.ai_catalog import fetch_model_rows
+                        # Every active model is selectable; a rate-limited
+                        # row does not belong in the picker. The fallback
+                        # walk can still use the rest of the chat catalog
+                        # after the active pool is exhausted.
+                        from services.ai_catalog import (
+                            fetch_fallback_models,
+                            fetch_model_rows,
+                        )
 
                         async def _read_catalog() -> list[str]:
                             rows = await fetch_model_rows("any", ai_base)
@@ -290,13 +294,21 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                                 app_state.ai_models = ids
                             return ids
 
+                        async def _read_fallback_catalog() -> list[str]:
+                            return await fetch_fallback_models("any", ai_base)
+
                         model_ids = list(app_state.ai_models or [])
                         if not model_ids:
                             model_ids = await _read_catalog()
                         if not model_ids:
+                            # No active model right now. The export can still
+                            # try the router's other chat models; the picker
+                            # stays empty rather than listing broken rows.
+                            model_ids = await _read_fallback_catalog()
+                        if not model_ids:
                             raise ValueError(
-                                "The router reported no models — refresh the "
-                                "model list in Settings → AI Analysis."
+                                "The router reported no chat models — refresh "
+                                "the model list in Settings → AI Analysis."
                             )
                         selected = (
                             app_state.ai_model
@@ -318,7 +330,7 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                             candidates=candidates,
                             base_url=ai_base,
                             username=username,
-                            refresh=_read_catalog,
+                            refresh=_read_fallback_catalog,
                         )
                         return
                     elif is_email:
@@ -1170,7 +1182,13 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
 def AppShell() -> Control:
     """Top-level shell. Branches: onboarding, results, sites, or dashboard tabs."""
     active_tab, set_active_tab = ft.use_state(0)
-    active_view, set_active_view = ft.use_state("dashboard")
+    state = ft.use_context(AppStateCtx)
+    # A notification tap or a warm reopen lands on the live Results surface;
+    # an explicit pending intent wins over the generic "a job is running" rule.
+    initial_view = state.pending_view or (
+        "results" if state.is_searching else "dashboard"
+    )
+    active_view, set_active_view = ft.use_state(initial_view)
     # Single portal-managed overlay dialog (flet 1.0 use_dialog): identity
     # survives every scan-progress re-render — no scheduler drops, no
     # focus loss while results tick (P1-2).
@@ -1184,7 +1202,6 @@ def AppShell() -> Control:
         pass
 
     controller = ft.use_context(ControllerMethodsCtx)
-    state = ft.use_context(AppStateCtx)
 
     # Inject view-local closures into the controller methods instance
     controller.show_results = lambda: set_active_view("results")
@@ -1287,6 +1304,48 @@ def AppShell() -> Control:
         ],
     )
 
+    def _consume_intent():
+        """Apply a notification/deep-link destination, then clear it."""
+        if not state.pending_view:
+            return
+        view = state.pending_view
+        target = state.pending_target
+        mode = state.search_mode
+        state.results_tab = state.pending_results_tab
+        state.pending_view = None
+        state.pending_target = ""
+        set_active_view(view)
+        if view == "results" and target:
+            live = (
+                state.email_searching
+                if mode == "email"
+                else state.username_searching
+            )
+            if not live and not state.is_searching and hasattr(
+                controller, "open_cached_result"
+            ):
+                controller.open_cached_result(target, mode)
+
+    ft.use_effect(_consume_intent, [state.ui_intent_version])
+
+    def _open_pending_ai_result():
+        if not state.pending_ai_result or state.ai_dialog_open:
+            return
+        if not state.ai_job_result and not state.ai_job_error:
+            return
+        try:
+            page = ft.context.page
+        except Exception:
+            return
+        from components.ai_analysis_dialog import show_ai_result_dialog
+
+        show_ai_result_dialog(page, state.ai_job_username)
+
+    ft.use_effect(
+        _open_pending_ai_result,
+        [state.ai_job_version, state.pending_ai_result],
+    )
+
     # --- Branching ---
     from screens.history_screen import HistoryScreen
     from screens.home_screen import HomeScreen
@@ -1303,32 +1362,54 @@ def AppShell() -> Control:
         screen = SitesScreen()
     else:
         active_banner = None
-        if state.is_searching and state.current_username:
+        if state.is_searching:
             from core.constants import MODE_EMAIL, MODE_USERNAME
 
-            prog = state.search_progress
+            # Show the running scan for the mode being viewed; if that mode
+            # is idle, show the other live mode (username + email can run
+            # together on independent engines).
+            if state.search_mode == MODE_EMAIL and state.email_searching:
+                prog = state.email_progress
+                active_scan_mode = MODE_EMAIL
+            elif state.search_mode == MODE_USERNAME and state.username_searching:
+                prog = state.username_progress
+                active_scan_mode = MODE_USERNAME
+            elif state.email_searching:
+                prog = state.email_progress
+                active_scan_mode = MODE_EMAIL
+            elif state.username_searching:
+                prog = state.username_progress
+                active_scan_mode = MODE_USERNAME
+            else:
+                prog = None
+                active_scan_mode = state.search_mode
+
+        if state.is_searching and prog is not None:
             checked = getattr(prog, "checked_sites", 0) or getattr(
                 prog, "checked_modules", 0
             )
             total = getattr(prog, "total_sites", 0) or getattr(prog, "total_modules", 0)
-            active_scan_mode = (
-                MODE_EMAIL
-                if (prog and hasattr(prog, "checked_modules"))
-                else MODE_USERNAME
-            )
 
             def _view_active_scan(mode=active_scan_mode):
                 state.search_mode = mode
+                state.search_progress = (
+                    state.email_progress
+                    if mode == MODE_EMAIL
+                    else state.username_progress
+                )
                 controller.show_results()
 
             # Phase-aware banner (owner report): during the recursive tail
             # the ACTIVE target differs from the query that started the
             # scan; when counts are full but the engine hasn't returned
             # (final drains/follow-ups), say so honestly.
-            banner_target = state.current_username
-            prog_user = getattr(prog, "username", None)
-            if prog_user and prog_user != state.current_username:
-                banner_target = f"{prog_user} · follow-up"
+            if active_scan_mode == MODE_EMAIL:
+                banner_target = state.email_current
+            else:
+                banner_target = state.current_username
+                prog_user = getattr(prog, "username", None)
+                if prog_user and prog_user != state.current_username:
+                    banner_target = f"{prog_user} · follow-up"
             finishing = bool(total and checked >= total)
 
             active_banner = ActiveScanBanner(

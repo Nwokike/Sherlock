@@ -141,9 +141,11 @@ def test_smart_reattach_to_ongoing_search(fake_page):
 
     # Simulate ongoing search
     state.is_searching = True
+    state.username_searching = True
     state.current_username = "alice"
     state.search_mode = MODE_USERNAME
     orig_progress = SearchProgress(username="alice", total_sites=5203, is_running=True)
+    state.username_progress = orig_progress
     state.search_progress = orig_progress
 
     # Mock service so if search was actually executed, it would fail

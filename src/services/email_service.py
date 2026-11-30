@@ -32,6 +32,11 @@ logger = logging.getLogger(__name__)
 
 _HOLEHE_AVAILABLE = False
 _holehe_modules: dict[str, Callable] | None = None
+# Validator discovery imports 181 modules; the first call can take tens of
+# seconds on a cold device. It now runs on the scan worker, not the UI loop,
+# and this lock keeps a concurrent Settings/total_modules read from loading
+# the registry twice.
+_modules_lock = threading.Lock()
 
 try:
     from holehe_v2.core.helpers import set_global_timeout
@@ -318,21 +323,22 @@ class EmailService:
     def _load_modules(self, skip_password_recovery: bool = False) -> dict:
         """Load all holehe-v2 validators. Cached after first call."""
         global _holehe_modules
-        if _holehe_modules is None:
-            loaded = _load_validators_pkg()
-            if not loaded:
-                # Loud failure: an empty registry means an instant "0/0"
-                # fake scan (the Android zip-path bug we just fixed).
-                logger.error(
-                    "holehe-v2: 0 validators loaded — email scans would be "
-                    "empty. Package layout: %s",
-                    __import__("holehe_v2").__file__,
-                )
-                raise RuntimeError(
-                    "holehe-v2 validator discovery returned 0 modules"
-                )
-            logger.info("holehe-v2: %d validators loaded", len(loaded))
-            _holehe_modules = loaded
+        with _modules_lock:
+            if _holehe_modules is None:
+                loaded = _load_validators_pkg()
+                if not loaded:
+                    # Loud failure: an empty registry means an instant "0/0"
+                    # fake scan (the Android zip-path bug we just fixed).
+                    logger.error(
+                        "holehe-v2: 0 validators loaded — email scans would be "
+                        "empty. Package layout: %s",
+                        __import__("holehe_v2").__file__,
+                    )
+                    raise RuntimeError(
+                        "holehe-v2 validator discovery returned 0 modules"
+                    )
+                logger.info("holehe-v2: %d validators loaded", len(loaded))
+                _holehe_modules = loaded
 
         if skip_password_recovery:
             from core.constants import EMAIL_PW_RECOVERY_MODULES
@@ -410,7 +416,12 @@ class EmailService:
         # is enforced below with asyncio.wait_for.
         set_global_timeout(float(timeout))
 
-        modules = self._load_modules(skip_password_recovery)
+        # Validator discovery imports 181 modules and can take ~20 s on a
+        # cold device. Run it on a worker so the Flet loop keeps painting
+        # the indeterminate "Initializing" progress instead of freezing.
+        modules = await asyncio.to_thread(
+            self._load_modules, skip_password_recovery
+        )
         if only_modules:
             missing = sorted(set(only_modules) - set(modules))
             if missing:

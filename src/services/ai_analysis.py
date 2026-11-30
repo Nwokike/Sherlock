@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import json
 import logging
-import time
 from functools import lru_cache
 
 import httpx
@@ -24,12 +23,11 @@ logger = logging.getLogger("ai_analysis")
 
 __all__ = ["analyse", "analyse_with_fallback"]
 
-# A wedged free tier must not turn one export into an hour-long wait. The
-# total budget is checked between attempts; each httpx read has its own
-# 120 s timeout, so a slow-but-continuing stream can finish its current read.
-AI_TOTAL_BUDGET_S = 300.0
+# Each attempt has its own read timeout. There is deliberately no total
+# attempt cap and no shorter wall-clock budget: a free tier that rate-limits
+# one model must not stop the walk before the rest of the router's active
+# catalog has been tried (DDGS/Colab/LM Router behavior).
 AI_ATTEMPT_TIMEOUT_S = 120.0
-AI_MAX_ATTEMPTS = 5
 
 
 @lru_cache(maxsize=1)
@@ -187,14 +185,14 @@ async def analyse_with_fallback(
     on_attempt=None,
     refresh=None,
 ) -> tuple[str, str]:
-    """Ask the ranked models in order until one answers.
+    """Ask every available model in order until one answers.
 
     The gateway's free tiers rate-limit independently, so a 429 from the
     fastest model is normal — the next candidate gets the same report. The
-    first non-empty answer wins. If every cached id fails, `refresh()` is
-    called once to re-read `/models` (a router restart can rename ids), and
-    the new ids are tried. A total budget keeps one wedged tier from turning
-    the export into an unbounded wait.
+    first non-empty answer wins. Every model the router listed is a candidate:
+    the walk does not stop at an arbitrary attempt count. If every cached id
+    fails, `refresh()` is called once to load the full chat catalog (active
+    models first, then the rest), and any new ids are tried too.
     """
     ordered: list[str] = []
     for model in models:
@@ -202,7 +200,7 @@ async def analyse_with_fallback(
             ordered.append(model)
     if not ordered:
         raise RuntimeError(
-            "The router reported no models — refresh the model list in "
+            "The router reported no chat models — refresh the model list in "
             "Settings → AI Analysis."
         )
 
@@ -211,15 +209,8 @@ async def analyse_with_fallback(
     queue = list(ordered)
     refreshed = False
     attempts = 0
-    deadline = time.monotonic() + AI_TOTAL_BUDGET_S
 
     while queue:
-        if time.monotonic() >= deadline:
-            failures.append("time budget reached")
-            break
-        if attempts >= AI_MAX_ATTEMPTS:
-            failures.append(f"attempt limit ({AI_MAX_ATTEMPTS}) reached")
-            break
         model = queue.pop(0)
         if model in tried:
             continue
@@ -253,5 +244,6 @@ async def analyse_with_fallback(
             queue = [m for m in fresh if m and m not in tried]
 
     raise RuntimeError(
-        "No model answered the analysis. " + " | ".join(failures[-4:])
+        f"No model answered the analysis after {attempts} attempt(s). "
+        + " | ".join(failures)
     )

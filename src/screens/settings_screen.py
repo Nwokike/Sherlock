@@ -719,6 +719,28 @@ def SettingsScreen(banner: Control | None = None) -> Control:
         storage = get_storage(context.page)
         await storage.set(key, value)
 
+    async def _open_notification_settings(e=None):
+        from services.notification_service import center
+
+        service = center.service
+        if service is None or service.notifications is None:
+            return
+        enabled = await service.notifications_enabled()
+        state.notifications_enabled = bool(enabled)
+        state.progress_version += 1
+        if not enabled:
+            await service.open_settings()
+
+    notification_status = (
+        "Allowed — progress and completion alerts are visible"
+        if state.notifications_enabled
+        else (
+            "Blocked — tap Open to allow scan alerts"
+            if state.notifications_enabled is False
+            else "Scan progress and completion alerts"
+        )
+    )
+
     # ─── Cards ──────────────────────────────────────────────────────────
 
     # Preferences
@@ -786,6 +808,21 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                 ),
                 padding=ft.Padding(
                     tokens.SPACE_LG, tokens.SPACE_MD, tokens.SPACE_LG, tokens.SPACE_MD
+                ),
+            ),
+            ft.Divider(
+                height=1,
+                color=ft.Colors.with_opacity(tokens.OPACITY_SUBTLE, ft.Colors.OUTLINE),
+            ),
+            _setting_row(
+                ft.Icons.NOTIFICATIONS_ACTIVE_ROUNDED,
+                "Scan Notifications",
+                notification_status,
+                ft.TextButton(
+                    "Open",
+                    on_click=lambda e: asyncio.create_task(
+                        _open_notification_settings(e)
+                    ),
                 ),
             ),
         ]

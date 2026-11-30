@@ -41,6 +41,7 @@ from core.constants import (
     MSG_ONLINE,
     MSG_SEARCH_OFFLINE,
     REQUEST_TIMEOUT_RANGE,
+    STORAGE_ACTIVE_JOB,
     STORAGE_AI_MODEL,
     STORAGE_AUTO_DISABLE,
     STORAGE_CACHED_RESULTS,
@@ -89,6 +90,8 @@ from core.theme import AppTheme
 from services.ad_service import AdService
 from services.email_service import EmailResult, EmailSearchProgress, EmailService
 from services.enrich_service import EnrichService
+from services.job_registry import registry
+from services.notification_service import NotificationService, center
 from services.sherlock_service import SearchProgress, SherlockService, SiteResult
 from services.storage_service import StorageService, get_storage
 from services.update_service import UpdateService
@@ -98,6 +101,7 @@ from state.controller_ctx import (
 )
 
 logger = logging.getLogger("sherlock")
+_ATEXIT_REGISTERED = False
 
 
 def _int_or(raw: str | None, default: int) -> int:
@@ -151,6 +155,9 @@ class AppController:
         self.enrich_service: EnrichService | None = None
         self.update_service: UpdateService | None = None
         self.connectivity: ft.Connectivity | None = None
+        self.notifications: NotificationService | None = None
+        self._interrupted_job: tuple[str, str] | None = None
+        self._interrupted_count = 0
         # Main-thread event loop, captured in init(). Worker threads
         # (the sherlock scan thread) bridge progress callbacks onto it
         # via asyncio.run_coroutine_threadsafe — page.run_task cannot be
@@ -166,13 +173,14 @@ class AppController:
         self._enrich_queue: asyncio.Queue[str] | None = None
         self._enriched_seen: set[str] = set()
         self._enrich_worker_task: asyncio.Task | None = None
-        # Handle of the in-flight search task (the home-screen `_run`
-        # task awaiting start_search/start_email_search) — cancelled
-        # instantly when a new search supersedes it.
-        self._search_task: asyncio.Task | None = None
-        # Coalesced progress bridge throttling
+        # Handles of the in-flight search tasks, one per mode. Username and
+        # email use separate engines and may run together; a second scan of
+        # the same mode is rejected while that mode's task is still live.
+        self._username_task: asyncio.Task | None = None
+        self._email_task: asyncio.Task | None = None
+        # Coalesced progress bridge throttling, one latest snapshot per mode.
         self._last_progress_emit: float = 0.0
-        self._pending_progress: Any | None = None
+        self._pending_progress: dict[str, Any] = {}
         self._progress_emit_scheduled: bool = False
         # Single render-budget flusher: ALL scan-time observable mutations
         # (progress ticks + enrichment batches) funnel through one task that
@@ -198,64 +206,100 @@ class AppController:
 
     # --- Lifecycle ----------------------------------------------------
 
+    def _sync_search_flag(self) -> None:
+        """`is_searching` is the OR of the two independent mode flags."""
+        state.is_searching = bool(
+            state.username_searching or state.email_searching
+        )
+
+    @staticmethod
+    def _current_task() -> asyncio.Task | None:
+        try:
+            return asyncio.current_task()
+        except RuntimeError:
+            return None
+
+    def _kill_username_activity(self, reason: str) -> None:
+        """Stop only the username engine, leaving a live email scan alone."""
+        current = self._current_task()
+        self._enrich_queue = None
+        if self._enrich_worker_task and not self._enrich_worker_task.done():
+            self._enrich_worker_task.cancel()
+            self._enrich_worker_task = None
+        if not registry.cancel(MODE_USERNAME) and hasattr(
+            self.sherlock_service, "cancel"
+        ):
+            self.sherlock_service.cancel()
+        if (
+            self._username_task
+            and self._username_task is not current
+            and not self._username_task.done()
+        ):
+            self._username_task.cancel()
+        state.username_searching = False
+        self._sync_search_flag()
+        logger.info("KILL %s → username scan stopped", reason)
+
+    def _kill_email_activity(self, reason: str) -> None:
+        """Stop only the email engine, leaving a live username scan alone."""
+        current = self._current_task()
+        if not registry.cancel(MODE_EMAIL) and hasattr(self.email_service, "cancel"):
+            self.email_service.cancel()
+        if (
+            self._email_task
+            and self._email_task is not current
+            and not self._email_task.done()
+        ):
+            self._email_task.cancel()
+        state.email_searching = False
+        self._sync_search_flag()
+        logger.info("KILL %s → email scan stopped", reason)
+
     def _kill_all_activity(self, reason: str) -> None:
         """Instantly kill every running search activity.
 
-        Called whenever a new search starts: the new search is the
-        priority, so both engines, their in-flight tasks and the
-        enrichment worker die regardless of `state.is_searching` (which
-        can lie — a task hung mid-await leaves it stale-True, a finished
-        scan leaves it False while background work drains). Cancelling
-        the task also means the old search's results/history tail can
-        never run and clobber the new search's state.
-
-        Note: the sherlock scan runs on a worker thread whose queued
-        HTTP requests cannot be interrupted (sherlock-project submits all
-        site checks upfront) — the drain continues in background, but the
-        collector stops ticking the moment the cancel event is set, so
-        no state or UI is affected.
+        Used when a cached result replaces the live view or the app is
+        tearing down. Starting one mode does NOT use this: an email scan
+        must not cancel a username scan (they use independent engines).
         """
-        try:
-            current = asyncio.current_task()
-        except RuntimeError:
-            current = None
-
-        killed = []
-        if self._enrich_worker_task and not self._enrich_worker_task.done():
-            self._enrich_worker_task.cancel()
-            killed.append("enrich-worker")
-        self._enrich_queue = None
         if self._render_flush_task and not self._render_flush_task.done():
             self._render_flush_task.cancel()
-            killed.append("render-flusher")
-        self._render_flush_task = None
-        if hasattr(self.sherlock_service, "cancel"):
-            self.sherlock_service.cancel()
-            killed.append("sherlock-engine")
-        if hasattr(self.email_service, "cancel"):
-            self.email_service.cancel()
-            killed.append("email-engine")
-        if (
-            self._search_task
-            and self._search_task is not current
-            and not self._search_task.done()
-        ):
-            self._search_task.cancel()
-            killed.append("search-task")
+            self._render_flush_task = None
+        self._kill_username_activity(reason)
+        self._kill_email_activity(reason)
         state.is_searching = False
-        logger.info("KILL %s → cancelled: %s", reason, ", ".join(killed) or "nothing")
+        state.username_searching = False
+        state.email_searching = False
+        for mode in (MODE_USERNAME, MODE_EMAIL):
+            try:
+                asyncio.create_task(center.cancelled(mode))
+            except Exception:
+                pass
+        try:
+            asyncio.create_task(self._clear_active_job())
+        except Exception:
+            pass
+        logger.info("KILL %s → all scan activity stopped", reason)
 
-    def _register_search_task(self) -> None:
-        """Register the calling task as the active search (killable)."""
-        self._search_task = asyncio.current_task()
+    def _register_search_task(self, mode: str) -> None:
+        """Register the calling task as the active task for one mode."""
+        task = asyncio.current_task()
+        if mode == MODE_EMAIL:
+            self._email_task = task
+        else:
+            self._username_task = task
+        registry.attach_task(mode, task)
+        if task is not None:
+            task.add_done_callback(
+                lambda finished, m=mode: registry.finish(m, task=finished)
+            )
         self._start_render_flusher()
 
     def _start_render_flusher(self) -> None:
-        """Start the single render-budget flusher for this search cycle."""
+        """Start the single render-budget flusher shared by both modes."""
         if self._render_flush_task and not self._render_flush_task.done():
             return
         self._render_dirty = False
-        self._pending_enrichments = {}
         self._render_flush_task = asyncio.create_task(self._render_flusher())
 
     async def _render_flusher(self) -> None:
@@ -321,12 +365,25 @@ class AppController:
         self.page.run_task(self._init_connectivity)
         self.page.on_app_lifecycle_state_change = self._on_lifecycle_change
 
+        # Android foreground service + notification + screen wake lock. The
+        # service is page-bound; the center is process-global so work started
+        # by an old page keeps driving the current page's notification.
+        self.notifications = NotificationService(self.page)
+        center.bind(self.notifications)
+        # A new page has no mounted AI dialog; let AppShell reopen a pending
+        # result even if the old page's close handler has not run yet.
+        state.ai_dialog_open = False
+        if self.notifications.notifications is not None:
+            self.page.run_task(self.notifications.request_permission)
+
         # Init services
         self.storage = get_storage(self.page)
         self.ad_service = AdService(self.page)
-        self.sherlock_service = SherlockService()
-        self.email_service = EmailService()
-        self.enrich_service = EnrichService()
+        # Engines are process-global: a recreated page must be able to see
+        # and cancel a scan started by the previous page.
+        self.sherlock_service = registry.sherlock_service()
+        self.email_service = registry.email_service()
+        self.enrich_service = registry.enrich_service()
         self.update_service = UpdateService()
 
         # Ask the platform for the installed app's real version/build/store
@@ -418,6 +475,20 @@ class AppController:
         self.page.on_resize = _on_resize
         self.page.render(lambda: ControllerMethodsCtx(methods, lambda: AppShell()))
         logger.info("AppShell mounted successfully")
+        if self._interrupted_job:
+            mode, target = self._interrupted_job
+            label = f"{target}" if mode != "email" else target
+            if self._interrupted_count > 1:
+                text = (
+                    f"{self._interrupted_count} previous scans were interrupted. "
+                    "Open History to run them again."
+                )
+            else:
+                text = (
+                    f"The previous {mode or 'OSINT'} scan for {label} was "
+                    "interrupted. Open History to run it again."
+                )
+            self._show_snack(text, duration=10000)
 
     async def _load_package_info(self) -> None:
         """Read the built app's version/build/installer from the platform.
@@ -655,6 +726,35 @@ class AppController:
             if onboarding_done == "true":
                 state.has_accepted_terms = True
                 state.is_first_launch = False
+
+            # Per-mode descriptors with no live process-global job mean the
+            # process died mid-scan. Never present them as live progress.
+            interrupted: list[tuple[str, str]] = []
+            for mode in (MODE_USERNAME, MODE_EMAIL):
+                key = self._active_job_key(mode)
+                active_raw = await self.storage.get(key)
+                if not active_raw:
+                    continue
+                if registry.get(mode) is not None:
+                    # Warm reopen with this mode still live: keep its descriptor.
+                    continue
+                await self.storage.delete(key)
+                try:
+                    descriptor = json.loads(active_raw)
+                    target = str(descriptor.get("target") or "")
+                except Exception:
+                    target = ""
+                if target:
+                    interrupted.append((mode, target))
+                    logger.warning(
+                        "Previous %s scan for %r was interrupted by process death",
+                        mode,
+                        target,
+                    )
+            if interrupted:
+                self._interrupted_job = interrupted[0]
+                if len(interrupted) > 1:
+                    self._interrupted_count = len(interrupted)
         except Exception as e:
             logger.warning("Settings load failed: %s", e)
 
@@ -676,6 +776,32 @@ class AppController:
         except Exception as e:
             logger.warning("Failed to cache site names: %s", e)
 
+    @staticmethod
+    def _active_job_key(mode: str) -> str:
+        return f"{STORAGE_ACTIVE_JOB}_{mode}"
+
+    async def _persist_active_job(self, mode: str, target: str) -> None:
+        """Small per-mode descriptor so a cold start can report an interruption."""
+        if not self.storage:
+            return
+        try:
+            await self.storage.set(
+                self._active_job_key(mode),
+                json.dumps({"mode": mode, "target": target, "started": time.time()}),
+            )
+        except Exception as exc:
+            logger.warning("Could not persist the active job: %s", exc)
+
+    async def _clear_active_job(self, mode: str | None = None) -> None:
+        if not self.storage:
+            return
+        modes = (mode,) if mode else (MODE_USERNAME, MODE_EMAIL)
+        for item in modes:
+            try:
+                await self.storage.delete(self._active_job_key(item))
+            except Exception as exc:
+                logger.warning("Could not clear the active job: %s", exc)
+
     # --- Search -------------------------------------------------------
 
     async def start_search(self, username: str) -> None:
@@ -691,13 +817,29 @@ class AppController:
         if not target_clean:
             return
 
-        # SMART RE-ATTACH: If already searching this exact username, attach to live progress
+        # SMART RE-ATTACH: If this exact username is already live, show it.
         if (
-            state.is_searching
+            state.username_searching
             and state.current_username.strip().lower() == target_clean.lower()
-            and state.search_mode == MODE_USERNAME
         ):
             logger.info("Re-attaching to ongoing username search for %r", target_clean)
+            state.search_mode = MODE_USERNAME
+            state.search_progress = state.username_progress
+            if self._controller_methods and self._controller_methods.show_results:
+                self._controller_methods.show_results()
+            return
+
+        # Username + username cannot run on the shared engine safely. The
+        # email scan is independent and may keep running.
+        if state.username_searching:
+            logger.info("Username search blocked: another username scan is live")
+            state.search_mode = MODE_USERNAME
+            state.search_progress = state.username_progress
+            self._show_snack(
+                "A username scan is already running. Cancel it or wait for it "
+                "to finish before starting another.",
+                duration=8000,
+            )
             if self._controller_methods and self._controller_methods.show_results:
                 self._controller_methods.show_results()
             return
@@ -709,14 +851,29 @@ class AppController:
             self._show_snack(MSG_SEARCH_OFFLINE, duration=10000)
             return
 
-        # NEW SEARCH = PRIORITY: kill any prior activity instantly,
-        # whether it is still running or just draining its tail.
-        self._kill_all_activity(f"username-search[{target_clean}]")
-        self._register_search_task()
+        # Only the username engine is replaced. An email scan is independent.
+        self._kill_username_activity(f"username-search[{target_clean}]")
+        if registry.begin(MODE_USERNAME, target_clean, self.sherlock_service) is None:
+            state.search_mode = MODE_USERNAME
+            state.search_progress = state.username_progress
+            self._show_snack(
+                "A username scan is already running. Cancel it or wait for it "
+                "to finish before starting another.",
+                duration=8000,
+            )
+            if self._controller_methods and self._controller_methods.show_results:
+                self._controller_methods.show_results()
+            return
+        self._register_search_task(MODE_USERNAME)
         state.scan_generation += 1
 
         state.current_username = target_clean
-        state.is_searching = True
+        # Close the window where late ticks from the previous username scan
+        # still match its cached target list.
+        state.search_targets.clear()
+        state.target_results.clear()
+        state.username_searching = True
+        self._sync_search_flag()
         state.search_error = None
         state.recursive_targets = 0
         state.recursive_new_ids = ()
@@ -727,8 +884,12 @@ class AppController:
         # switches to ResultsScreen before the first scan tick, and a
         # stale EmailSearchProgress here crashes username-mode render.
         username_progress = SearchProgress(username=target_clean, is_running=True)
-        state.search_progress = username_progress
+        state.username_progress = username_progress
+        if state.search_mode == MODE_USERNAME:
+            state.search_progress = username_progress
         state.progress_version += 1
+        center.job_started(MODE_USERNAME, target_clean)
+        await self._persist_active_job(MODE_USERNAME, target_clean)
         logger.info(
             "WATCHDOG: username search START %r (total_sites pending)",
             target_clean,
@@ -743,6 +904,7 @@ class AppController:
 
         # Initialize streaming real-time enrichment queue & worker task
         self._enriched_seen.clear()
+        self._pending_enrichments = {}
         self._enrich_queue = asyncio.Queue()
         if self.enrich_service and self.enrich_service.is_available:
             self._enrich_worker_task = asyncio.create_task(self._drain_enrich_queue())
@@ -761,22 +923,27 @@ class AppController:
                 timeout=state.timeout,
                 after_primary=self._on_username_primary_done,
             )
-            # If this scan was cancelled or superseded by another search, do not clobber state
+            # If this scan was cancelled or superseded by another username
+            # scan, do not clobber state. An email-mode view does not
+            # invalidate a completing username scan.
             if (
                 getattr(result, "is_cancelled", False)
                 or state.current_username != target_clean
-                or state.search_mode != MODE_USERNAME
             ):
                 logger.info(
                     "WATCHDOG: username search %r cancelled/superseded — ignoring results",
                     username,
                 )
-                state.is_searching = False
+                state.username_searching = False
+                self._sync_search_flag()
                 username_progress.is_running = False
                 state.progress_version += 1
+                registry.finish(MODE_USERNAME)
+                await self._clear_active_job(MODE_USERNAME)
                 return
 
-            state.is_searching = False
+            state.username_searching = False
+            self._sync_search_flag()
             state.last_results = {
                 _result_key(r): r
                 for r in (result.found + result.not_found + result.errors)
@@ -799,13 +966,27 @@ class AppController:
             # and the final result object may be the live one (silent assign).
             await self._apply_progress(result)
             state.progress_version += 1
+            registry.finish(MODE_USERNAME)
+            await self._clear_active_job(MODE_USERNAME)
+            await center.finish(
+                MODE_USERNAME,
+                username,
+                ok=True,
+                title="Username scan complete",
+                body=(
+                    f"{len(result.found)} found · "
+                    f"{len(result.not_found)} not found · "
+                    f"{len(result.errors)} errors"
+                ),
+            )
         except asyncio.CancelledError:
             logger.info("WATCHDOG: username search %r killed mid-flight", username)
             raise
         except Exception as e:
             if getattr(state, "current_username", None) == username:
                 logger.exception("Search failed")
-                state.is_searching = False
+                state.username_searching = False
+                self._sync_search_flag()
                 username_progress.is_running = False
                 state.progress_version += 1
                 state.search_error = str(e)
@@ -828,6 +1009,15 @@ class AppController:
                     else ERR_GENERIC
                 )
                 self._show_snack(msg, duration=10000)
+                registry.finish(MODE_USERNAME)
+                await self._clear_active_job(MODE_USERNAME)
+                await center.finish(
+                    MODE_USERNAME,
+                    username,
+                    ok=False,
+                    title="Username scan failed",
+                    body=str(e)[:300],
+                )
 
     async def _drain_enrich_queue(self) -> None:
         """Stream profile enrichment in real-time as sites are found."""
@@ -873,7 +1063,7 @@ class AppController:
                     logger.warning("Streaming enrichment error for %s: %s", url, exc)
 
         while (
-            state.is_searching
+            state.username_searching
             or (self._enrich_queue and not self._enrich_queue.empty())
             or pending_tasks
         ):
@@ -905,7 +1095,12 @@ class AppController:
         if not self._main_loop:
             logger.warning("No main loop captured; progress tick dropped")
             return
-        self._pending_progress = progress
+        key = (
+            MODE_EMAIL
+            if hasattr(progress, "checked_modules")
+            else MODE_USERNAME
+        )
+        self._pending_progress[key] = progress
         if self._progress_emit_scheduled:
             return
 
@@ -921,10 +1116,11 @@ class AppController:
                 await asyncio.sleep(delay)
             self._progress_emit_scheduled = False
             self._last_progress_emit = time.monotonic()
-            snap = self._pending_progress
-            self._pending_progress = None
-            if snap is not None:
+            pending = self._pending_progress
+            self._pending_progress = {}
+            for snap in pending.values():
                 await self._apply_progress(snap)
+            if pending:
                 self._render_dirty = True
 
         try:
@@ -934,50 +1130,59 @@ class AppController:
             logger.warning("Progress dispatch failed: %s", e)
 
     async def _apply_progress(self, progress) -> None:
-        """Push a search-progress snapshot into observable state.
+        """Push a mode-specific search-progress snapshot into observable state.
 
-        NOTE: does NOT bump progress_version — during a scan the render
-        flusher owns that (single ~2Hz window). Assigning the live progress
-        object is silent (same identity), so this only updates data; the
-        next flusher tick renders it. Completion paths bump explicitly.
-
-        Ticks from killed/superseded scans are dropped: a dying scan's
-        late callbacks (e.g. its finally-block tick) must never clobber
-        the current search's progress slot. Cross-mode ticks are always
-        dropped; same-mode ticks are dropped when their target is not
-        the active search's target.
+        Username and email are independent slots. A tick from a superseded
+        scan of the same mode is dropped; a tick from the other mode is
+        applied to its own slot and only mirrored into `search_progress`
+        when the user is looking at that mode. NOTE: does NOT bump
+        progress_version — the render flusher owns that during a scan.
         """
         is_email_progress = hasattr(progress, "checked_modules")
         if is_email_progress and self._focused_email_scan:
             # The focused re-check keeps the previous full result list on
             # screen; applying its 1-validator progress would blank it.
             return
-        if is_email_progress and state.search_mode != MODE_EMAIL:
-            logger.debug(
-                "Dropping email progress tick while in %s mode", state.search_mode
-            )
-            return
-        if not is_email_progress and state.search_mode != MODE_USERNAME:
-            logger.debug(
-                "Dropping username progress tick while in %s mode", state.search_mode
-            )
-            return
         if is_email_progress:
-            if getattr(progress, "email", None) != state.current_username:
+            if getattr(progress, "email", None) != state.email_current:
                 logger.debug("Dropping stale email progress tick — superseded scan")
                 return
-        elif (
-            state.search_targets
-            and state.is_searching
-            and getattr(progress, "username", None) not in state.search_targets
+            state.email_progress = progress
+            if state.search_mode == MODE_EMAIL and state.search_progress is not progress:
+                state.search_progress = progress
+            center.job_progress(
+                MODE_EMAIL,
+                state.email_current,
+                progress.checked_modules,
+                progress.total_modules,
+                len(progress.found),
+            )
+            return
+
+        username = getattr(progress, "username", None)
+        if state.search_targets and username not in state.search_targets:
+            logger.debug("Dropping stale username progress tick — superseded scan")
+            return
+        if (
+            not state.search_targets
+            and state.current_username
+            and username != state.current_username
         ):
             logger.debug("Dropping stale username progress tick — superseded scan")
             return
+        state.username_progress = progress
         # Flet 1.1 notifies on same-object assignment, which would re-render
         # the tree on every worker tick on top of the render flusher. The
         # object is mutated in place; the flusher owns the UI notification.
-        if state.search_progress is not progress:
+        if state.search_mode == MODE_USERNAME and state.search_progress is not progress:
             state.search_progress = progress
+        center.job_progress(
+            MODE_USERNAME,
+            state.current_username,
+            getattr(progress, "checked_sites", 0),
+            getattr(progress, "total_sites", 0),
+            len(getattr(progress, "found", []) or []),
+        )
 
         # Stream newly discovered found URLs into the enrichment queue
         if (
@@ -993,13 +1198,19 @@ class AppController:
                     self._enrich_queue.put_nowait(url)
 
     def cancel_search(self) -> None:
-        """Cancel a running search (sync — called from UI)."""
+        """Cancel the username scan, leaving an email scan untouched."""
         logger.info("CANCEL requested by user (username mode)")
-        self._kill_all_activity("user-cancel[username]")
-        if state.search_progress:
-            state.search_progress.is_running = False
-            state.search_progress.is_cancelled = True
+        self._kill_username_activity("user-cancel[username]")
+        target = state.username_progress
+        if target:
+            target.is_running = False
+            target.is_cancelled = True
         state.progress_version += 1
+        try:
+            asyncio.create_task(center.cancelled(MODE_USERNAME))
+            asyncio.create_task(self._clear_active_job(MODE_USERNAME))
+        except Exception:
+            pass
         try:
             self.page.update()
         except Exception:
@@ -1019,13 +1230,29 @@ class AppController:
         if not email_clean:
             return
 
-        # SMART RE-ATTACH: If already searching this exact email, attach to live progress
+        # SMART RE-ATTACH: If this exact email is already live, show it.
         if (
-            state.is_searching
-            and state.current_username.strip().lower() == email_clean.lower()
-            and state.search_mode == MODE_EMAIL
+            state.email_searching
+            and state.email_current.strip().lower() == email_clean.lower()
         ):
             logger.info("Re-attaching to ongoing email search for %r", email_clean)
+            state.search_mode = MODE_EMAIL
+            state.search_progress = state.email_progress
+            if self._controller_methods and self._controller_methods.show_results:
+                self._controller_methods.show_results()
+            return
+
+        # Email + email cannot run on the shared engine safely. A username
+        # scan uses a different engine and may keep running.
+        if state.email_searching:
+            logger.info("Email search blocked: another email scan is live")
+            state.search_mode = MODE_EMAIL
+            state.search_progress = state.email_progress
+            self._show_snack(
+                "An email scan is already running. Cancel it or wait for it "
+                "to finish before starting another.",
+                duration=8000,
+            )
             if self._controller_methods and self._controller_methods.show_results:
                 self._controller_methods.show_results()
             return
@@ -1043,10 +1270,20 @@ class AppController:
             self._show_snack(ERR_INVALID_EMAIL)
             return
 
-        # NEW SEARCH = PRIORITY: kill any prior activity instantly,
-        # whether it is still running or just draining its tail.
-        self._kill_all_activity(f"email-search[{email_clean}]")
-        self._register_search_task()
+        # Only the email engine is replaced. A username scan is independent.
+        self._kill_email_activity(f"email-search[{email_clean}]")
+        if registry.begin(MODE_EMAIL, email_clean, self.email_service) is None:
+            state.search_mode = MODE_EMAIL
+            state.search_progress = state.email_progress
+            self._show_snack(
+                "An email scan is already running. Cancel it or wait for it "
+                "to finish before starting another.",
+                duration=8000,
+            )
+            if self._controller_methods and self._controller_methods.show_results:
+                self._controller_methods.show_results()
+            return
+        self._register_search_task(MODE_EMAIL)
 
         state.scan_generation += 1 if not only_modules else 0
 
@@ -1056,8 +1293,9 @@ class AppController:
         self._focused_email_scan = focused
         previous_rows = [dict(row) for row in (state.email_results or [])]
 
-        state.current_username = email_clean
-        state.is_searching = True
+        state.email_current = email_clean
+        state.email_searching = True
+        self._sync_search_flag()
         state.search_error = None
         if not focused:
             state.email_results.clear()
@@ -1067,10 +1305,16 @@ class AppController:
         # re-check keeps the existing rows visible instead.
         email_progress = EmailSearchProgress(email=email_clean, is_running=True)
         if focused:
-            state.search_progress = None
+            state.email_progress = None
+            if state.search_mode == MODE_EMAIL:
+                state.search_progress = None
         else:
-            state.search_progress = email_progress
+            state.email_progress = email_progress
+            if state.search_mode == MODE_EMAIL:
+                state.search_progress = email_progress
         state.progress_version += 1
+        center.job_started(MODE_EMAIL, email_clean)
+        await self._persist_active_job(MODE_EMAIL, email_clean)
         logger.info("WATCHDOG: email search START %r", email_clean)
 
         # Interstitial on every email search too — same v1.4.0 behavior
@@ -1094,22 +1338,27 @@ class AppController:
                 only_modules=only_modules,
                 proxy=getattr(state, "proxy_url", "") or "",
             )
-            # If this scan was cancelled or superseded by another search, do not clobber state
+            # If this scan was cancelled or superseded by another email
+            # scan, do not clobber state. A username-mode view does not
+            # invalidate a completing email scan.
             if (
                 getattr(result, "is_cancelled", False)
-                or state.current_username != email.strip()
-                or state.search_mode != MODE_EMAIL
+                or state.email_current != email.strip()
             ):
                 logger.info(
                     "WATCHDOG: email search %r cancelled/superseded — ignoring results",
                     email,
                 )
-                state.is_searching = False
+                state.email_searching = False
+                self._sync_search_flag()
                 email_progress.is_running = False
                 state.progress_version += 1
+                registry.finish(MODE_EMAIL)
+                await self._clear_active_job(MODE_EMAIL)
                 return
 
-            state.is_searching = False
+            state.email_searching = False
+            self._sync_search_flag()
             logger.info(
                 "WATCHDOG: email search COMPLETE %r — %d/%d checked, %d found",
                 email,
@@ -1173,10 +1422,22 @@ class AppController:
                 )
                 if not state.email_total_modules:
                     state.email_total_modules = len(rows)
-                state.search_progress = None
+                state.email_progress = None
+                if state.search_mode == MODE_EMAIL:
+                    state.search_progress = None
                 email_progress.is_running = False
                 state.progress_version += 1
+                registry.finish(MODE_EMAIL)
                 module = next(iter(only_modules or []))
+                await self._clear_active_job(MODE_EMAIL)
+                await center.finish(
+                    MODE_EMAIL,
+                    email.strip(),
+                    ok=True,
+                    title="Email re-check complete",
+                    body=f"Re-checked {module}",
+                    notify=False,
+                )
                 self._show_snack(f"Re-checked {module}")
                 return
 
@@ -1227,18 +1488,42 @@ class AppController:
             # (silent assign).
             await self._apply_progress(result)
             state.progress_version += 1
+            registry.finish(MODE_EMAIL)
+            await self._clear_active_job(MODE_EMAIL)
+            await center.finish(
+                MODE_EMAIL,
+                email.strip(),
+                ok=True,
+                title="Email scan complete",
+                body=(
+                    f"{len(result.found)} found · "
+                    f"{len(result.not_found)} not found · "
+                    f"{len(result.rate_limited)} rate limited"
+                ),
+            )
         except asyncio.CancelledError:
             logger.info("WATCHDOG: email search %r killed mid-flight", email)
             raise
         except ValueError as ve:
-            state.is_searching = False
+            state.email_searching = False
+            self._sync_search_flag()
             email_progress.is_running = False
             state.progress_version += 1
             logger.warning("Email search rejected: %s", ve)
             self._show_snack(str(ve))
+            registry.finish(MODE_EMAIL)
+            await self._clear_active_job(MODE_EMAIL)
+            await center.finish(
+                MODE_EMAIL,
+                email.strip(),
+                ok=False,
+                title="Email scan failed",
+                body=str(ve)[:300],
+            )
         except Exception as e:
             logger.exception("Email search failed")
-            state.is_searching = False
+            state.email_searching = False
+            self._sync_search_flag()
             email_progress.is_running = False
             state.progress_version += 1
             state.search_error = str(e)
@@ -1259,15 +1544,30 @@ class AppController:
                 else ERR_GENERIC
             )
             self._show_snack(msg, duration=10000)
+            registry.finish(MODE_EMAIL)
+            await self._clear_active_job(MODE_EMAIL)
+            await center.finish(
+                MODE_EMAIL,
+                email.strip(),
+                ok=False,
+                title="Email scan failed",
+                body=str(e)[:300],
+            )
 
     def cancel_email_search(self) -> None:
-        """Cancel a running email search (sync — called from UI)."""
+        """Cancel the email scan, leaving a username scan untouched."""
         logger.info("CANCEL requested by user (email mode)")
-        self._kill_all_activity("user-cancel[email]")
-        if state.search_progress:
-            state.search_progress.is_running = False
-            state.search_progress.is_cancelled = True
+        self._kill_email_activity("user-cancel[email]")
+        target = state.email_progress
+        if target:
+            target.is_running = False
+            target.is_cancelled = True
         state.progress_version += 1
+        try:
+            asyncio.create_task(center.cancelled(MODE_EMAIL))
+            asyncio.create_task(self._clear_active_job(MODE_EMAIL))
+        except Exception:
+            pass
         try:
             self.page.update()
         except Exception:
@@ -1390,6 +1690,7 @@ class AppController:
                 for r in (found_objs + notfound_objs + error_objs)
             }
             state.search_mode = MODE_USERNAME
+            state.username_progress = progress
             state.search_progress = progress
             if snapshot.get("enrichments"):
                 state.enrichments.update(snapshot["enrichments"])
@@ -1412,6 +1713,7 @@ class AppController:
             )
             state.email_results[:] = all_email
             state.email_results_address = query.strip()
+            state.email_current = query.strip()
             state.current_username = query.strip()
             state.search_mode = MODE_EMAIL
             state.email_found_count = found_count
@@ -1425,7 +1727,7 @@ class AppController:
                 1 for r in all_email if r.get("unavailable") and not r.get("rateLimit")
             )
             state.email_total_modules = snapshot.get("total") or len(all_email)
-            state.search_progress = EmailSearchProgress(
+            email_progress = EmailSearchProgress(
                 email=query.strip(),
                 total_modules=state.email_total_modules,
                 checked_modules=state.email_total_modules,
@@ -1446,6 +1748,8 @@ class AppController:
                 ],
                 is_running=False,
             )
+            state.email_progress = email_progress
+            state.search_progress = email_progress
 
         state.is_searching = False
         state.progress_version += 1
@@ -1482,7 +1786,7 @@ class AppController:
         # 1. Capture full results snapshot for instant history viewing
         try:
             if mode == MODE_USERNAME:
-                prog = state.search_progress
+                prog = state.username_progress
                 snapshot = {
                     "query": query,
                     "mode": mode,
@@ -1702,7 +2006,7 @@ class AppController:
                     now = time.monotonic()
                     if (
                         port != fetched_port
-                        or not state.ai_models
+                        or last_catalog == 0.0
                         or now - last_catalog >= KIRI_CATALOG_REFRESH_S
                     ):
                         await self.fetch_ai_models()
@@ -1817,13 +2121,18 @@ class AppController:
             self._show_snack(MSG_ONLINE)
 
     async def _on_lifecycle_change(self, e: ft.AppLifecycleStateChangeEvent) -> None:
-        """Re-probe on resume — the OS can drop the connection while we're
-        backgrounded and the connectivity listener may not fire for it."""
-        self._ai_router_background = e.state not in (
-            ft.AppLifecycleState.RESUME,
-            ft.AppLifecycleState.SHOW,
+        """Track foreground visibility and re-probe on resume."""
+        background = e.state in (
+            ft.AppLifecycleState.HIDE,
+            ft.AppLifecycleState.PAUSE,
+            ft.AppLifecycleState.DETACH,
         )
-        if self._ai_router_background:
+        self._ai_router_background = background
+        try:
+            await center.set_visible(not background)
+        except Exception as exc:
+            logger.debug("notification visibility update failed: %s", exc)
+        if background:
             return
         if not self.connectivity:
             return
@@ -1835,11 +2144,14 @@ class AppController:
 
 
 async def main(page: ft.Page) -> None:
+    global _ATEXIT_REGISTERED
     import atexit
 
     from services import router as ai_router
 
-    atexit.register(ai_router.shutdown)
+    if not _ATEXIT_REGISTERED:
+        atexit.register(ai_router.shutdown)
+        _ATEXIT_REGISTERED = True
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
@@ -1862,23 +2174,20 @@ async def main(page: ft.Page) -> None:
     page.on_disconnect = _on_disconnect
 
     async def _on_close(e=None):
+        # Session teardown, not app exit: flush and drop page-bound handles.
+        # A live scan keeps its engines, FGS and notification; the next page
+        # re-binds and re-syncs them. Router/HTTP teardown happens at exit.
         with contextlib.suppress(Exception):
             if controller.storage:
                 await controller.storage.flush()
         with contextlib.suppress(Exception):
+            if controller.notifications:
+                center.detach(controller.notifications)
+                await controller.notifications.set_wakelock(False)
+        state.ai_dialog_open = False
+        with contextlib.suppress(Exception):
             if controller.ad_service:
                 await controller.ad_service.close()
-        # Stop only a router this process embedded; a user-started router
-        # keeps running (Colab/DDGS ownership rule).
-        from services import router
-
-        with contextlib.suppress(Exception):
-            router.shutdown()
-        # Pooled httpx client — logs its own failures at WARNING
-        # (no suppression inside close_client).
-        from services.http_client import close_client
-
-        await close_client()
 
     page.on_close = _on_close
 

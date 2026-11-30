@@ -126,8 +126,9 @@ def controller(fake_page):
     c.ad_service = None
     c.enrich_service = None
     yield c
-    if c._search_task and not c._search_task.done():
-        c._search_task.cancel()
+    for task in (c._username_task, c._email_task):
+        if task and not task.done():
+            task.cancel()
 
 
 # --- 1. Render-side guard ------------------------------------------------
@@ -217,7 +218,7 @@ def test_email_then_username_installs_typed_progress(controller, clean_state):
     asyncio.run(scenario())
 
 
-def test_new_search_kills_prior_scan_instantly(controller, clean_state):
+def test_cross_mode_searches_run_concurrently(controller, clean_state):
     controller.sherlock_service = _ParkedSherlockService()
     controller.email_service = _ParkedEmailService()
 
@@ -229,16 +230,50 @@ def test_new_search_kills_prior_scan_instantly(controller, clean_state):
         assert not t1.done()
 
         t2 = asyncio.create_task(controller.start_email_search("bob@example.com"))
-        # The prior scan must die within a couple of loop ticks.
+        await asyncio.sleep(0.1)
+        # Different engines: the username scan must survive the email start.
+        assert not t1.done(), "email start must not cancel a username scan"
+        assert not t2.done()
+        assert state.username_searching is True
+        assert state.email_searching is True
+        assert state.is_searching is True
+        assert isinstance(state.username_progress, SearchProgress)
+        assert isinstance(state.email_progress, EmailSearchProgress)
+        assert state.email_progress.email == "bob@example.com"
+
+        controller.cancel_search()
+        controller.cancel_email_search()
+        for _ in range(25):
+            await asyncio.sleep(0.02)
+            if t1.cancelled() and t2.cancelled():
+                break
+        assert t1.cancelled() and t2.cancelled()
+
+    asyncio.run(scenario())
+
+
+def test_same_mode_search_is_blocked_while_running(controller, clean_state):
+    controller.sherlock_service = _ParkedSherlockService()
+
+    async def scenario():
+        state.is_online = True
+        state.search_mode = MODE_USERNAME
+        t1 = asyncio.create_task(controller.start_search("alice"))
+        await asyncio.sleep(0.1)
+        assert state.username_searching is True
+
+        # A second username scan must not replace or cancel the live one.
+        await controller.start_search("bob")
+        assert not t1.done()
+        assert state.current_username == "alice"
+        assert state.username_progress.username == "alice"
+
+        controller.cancel_search()
         for _ in range(25):
             await asyncio.sleep(0.02)
             if t1.cancelled():
                 break
-        assert t1.cancelled(), "prior search was not killed instantly"
-        assert state.is_searching is True  # owned by the NEW search
-        assert isinstance(state.search_progress, EmailSearchProgress)
-        assert state.search_progress.email == "bob@example.com"
-        t2.cancel()
+        assert t1.cancelled()
 
     asyncio.run(scenario())
 
@@ -274,11 +309,14 @@ def test_apply_progress_drops_superseded_scan_ticks(controller, clean_state):
         state.search_mode = MODE_USERNAME
         state.current_username = "alice"
         state.search_targets = ["alice"]
+        state.username_searching = True
         state.is_searching = True
         fresh = SearchProgress(username="alice", is_running=True)
+        state.username_progress = fresh
         state.search_progress = fresh
 
-        # Cross-mode tick (a dying email scan's late callback)
+        # An email tick while username mode is active belongs to the email
+        # slot; it must not replace the username display.
         await ctl._apply_progress(
             EmailSearchProgress(email="old@example.com", is_running=True)
         )
@@ -295,20 +333,26 @@ def test_apply_progress_drops_superseded_scan_ticks(controller, clean_state):
     asyncio.run(scenario())
 
 
-def test_apply_progress_drops_cross_mode_email_ticks(controller, clean_state):
+def test_apply_progress_keeps_cross_mode_ticks_in_their_own_slot(
+    controller, clean_state
+):
     async def scenario():
         page = MagicMock()
         ctl = AppController(page)
         state.search_mode = MODE_USERNAME
         state.current_username = "alice"
         state.search_targets = ["alice"]
+        state.username_searching = True
+        state.email_searching = True
+        state.email_current = "alice@example.com"
         state.is_searching = True
         fresh = SearchProgress(username="alice", is_running=True)
+        state.username_progress = fresh
         state.search_progress = fresh
+        email = EmailSearchProgress(email="alice@example.com", is_running=True)
 
-        # Email tick while username mode is active → dropped even if it
-        # matches current_username (shape does not match the mode).
-        await ctl._apply_progress(EmailSearchProgress(email="alice", is_running=True))
+        await ctl._apply_progress(email)
         assert state.search_progress is fresh
+        assert state.email_progress is email
 
     asyncio.run(scenario())

@@ -16,6 +16,7 @@ def StatCard(
     *,
     on_click=None,
     selected: bool = False,
+    bgcolor=None,
 ) -> Control:
     val_str = str(value)
     # Scale font so 3- and 4-digit numbers (e.g. 509, 10335) fit without wrapping on small phones
@@ -60,8 +61,12 @@ def StatCard(
             bottom=tokens.SPACE_SM,
         ),
         border_radius=tokens.RADIUS_MD,
-        bgcolor=ft.Colors.with_opacity(
-            0.14 if selected else tokens.OPACITY_SUBTLE, color
+        bgcolor=(
+            bgcolor
+            if bgcolor is not None
+            else ft.Colors.with_opacity(
+                0.14 if selected else tokens.OPACITY_SUBTLE, color
+            )
         ),
         border=(
             ft.Border.all(1.2, color)

@@ -111,7 +111,9 @@
 - **Network & Proxy** — Maigret proxy support via Settings → Network & Proxy (`socks5://` / `http://`).
 - **Email Concurrency + Filters** — Slider 4–30, Found-Only toggle, TLS-profile choice, a one-pass retry of blocked checks, and an optional Adobe recovery-probe skip.
 - **Recursive Results Stay Whole** — Discovered IDs are scanned without replacing the primary result set; each secondary find carries a `via <id>` tag.
-- **AI Analysis Preview** — The export opens a live dialog: spinner while the router works, then a scrollable Markdown report with Save and Copy. It can run in the background and reopens when done; the results toolbar has a one-tap AI button.
+- **Concurrent Username + Email** — The two engines are independent, so a username scan and an email scan can run together; a second scan of the same type is blocked instead of silently cancelling the live one.
+- **11,000-Site Background Scans** — A full sweep can take several minutes, so `flet-notifications` keeps it running in the background with a `dataSync` foreground service, live progress, and Cancel. Completion/failure alerts open the same Results; the screen wake lock releases when the app leaves the screen, while a partial CPU wake lock keeps the scan running. A recreated activity reattaches to the live job and the same Results surface.
+- **AI Analysis Preview** — The export opens a live dialog: spinner while the router works, then a scrollable Markdown report with Save and Copy. AI runs as a process-global job, so the report reopens after an activity recreation.
 - **Chunked Result Lists** — Results and the network picker render 150 rows first and load more on scroll, so a 10k Not Found list never freezes the screen.
 - **History** — `Dismissible` swipe-to-delete rows, `Banner` offline strip, `SearchBar` history typeahead, type-ahead `Chip` filters.
 - **Interstitial Ads** — Shown on every search with background preload rotation; UMP consent form appears automatically in regions that require it.
@@ -133,6 +135,7 @@
 | **Enrichment** | `socid-extractor 0.1.2` (272 schemes) | Post-scan avatar/bio/metrics via `batch_enrich` (Basic/Full `use_mutations`) |
 | **Reports** | `reportlab` + `xmind` + `networkx` | Gold PDF dossiers, XMind mind maps, identity network analytics |
 | **Ads** | `flet-ads 1.1.4` | `BannerAd 320×50` + `InterstitialAd` (every search, preload rotation) + UMP `ConsentManager` |
+| **Background Jobs** | `flet-notifications 1.1.4` + `ft.Wakelock` | `dataSync` foreground service, LOW silent progress channel, Cancel action, completion/failure alerts, screen wake lock |
 | **Cache** | 6-layer pickle/JSON/png tiers under `.flet/storage` | Compiled DB (2.88× cold start), avatars, report fingerprints, geo, tag indices, DNS |
 | **Local Database** | `.flet/storage/data` (`storage.json`) | Debounced atomic `JSON` store — settings, theme, selection scope, site-name cache, history |
 

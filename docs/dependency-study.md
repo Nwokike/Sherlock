@@ -460,11 +460,30 @@ Revisit when python-build publishes 3.15 assets.
   fallbacks); releases are always pre-release with `make_latest: false`; `version.json` is synced
   and guarded by tests; CI fails on Google TEST AdMob IDs.
 
+### Android background jobs (2.3.0, flet-notifications 1.1.4)
+
+An 11,000-site sweep can take several minutes, so scan ownership is process-global. Username and
+email scans use independent engines and may run together; a second scan of the same
+mode is rejected while it is live, because each engine has one cancel event/worker slot. Scan
+ownership lives in `services/job_registry.py` (process-global, no Page references), so a recreated
+activity can cancel or reattach to the same work. `services/notification_service.py` mounts a fresh
+page-bound `Notifications` + `ft.Wakelock` pair per page (screen lock only while visible), and holds
+a process-global best-effort `PowerManager.PARTIAL_WAKE_LOCK` through the same job registry so
+network work continues with the screen off; a process-global center keeps the FGS
+notification in sync with the current page and defers a stop when no page exists. The FGS uses the
+plugin's `com.dexterous.flutterlocalnotifications.ForegroundService` declared as `dataSync`, a LOW
+silent channel, progress, and a foreground Cancel action. Completion/failure use separate
+auto-cancel IDs. Notification taps set process-global intent fields consumed by AppShell, and the
+Results tab/filter now live in observable state, so a recreated page returns to the same surface.
+AI export is a process-global job (`services/ai_job.py`) whose result survives the dialog; the
+result dialog reopens on the new page. Cold process death is reported as an interrupted scan from
+a small persisted descriptor, never as live progress.
+
 ### Deliberately not adopted
 
 `socid_extractor.extract(use_ai_fallback=...)` (paid `openai` extra, sends page content off-device);
 `MaterialTapTargetSize.SHRINK_WRAP` (shrinks mobile touch targets below 48 dp); DataTable/PWA/web
-features (no such controls/target); flet-notifications (parked by owner).
+features (no such controls/target).
 
 ### All Maigret engine options (2.3.0)
 
@@ -486,6 +505,12 @@ whole session (attach to an existing router, otherwise fetch and embed `router.k
 and Settings shows its live status plus the full model catalog. Every real model the router
 offers is selectable — high and medium rank first and the fastest of those is the default, but
 low/minimal stay available. The router's own `auto` alias is not a model and is excluded.
+Only rows the gateway reports **active** are offered, matching DDGS, Colab, and LM Router;
+rate-limited/slow/failed rows stay out of the picker. The export walk has no attempt cap and no
+wall-clock budget: it tries the active pool first, then refreshes the full chat catalog (active
+first, failed excluded) so a temporary rate limit cannot end the analysis before every other
+model has been tried. Per-attempt timeout remains 120 s, and the request carries the complete
+report with no `max_tokens` or context truncation.
 
 `services/ai_analysis.py` keeps maigret's analyst prompt but reads it through
 `importlib.resources`, with a direct `zipfile` fallback for Android's `sitepackages.zip`, and

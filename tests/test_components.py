@@ -149,6 +149,15 @@ class TestStatCard:
         assert any("5" in (t.value or "") for t in texts)
         assert any("Found" in (t.value or "") for t in texts)
 
+    def test_bgcolor_override_removes_the_dark_tint(self):
+        card = StatCard(
+            label="Not Found",
+            value="3",
+            color=ft.Colors.BLACK,
+            bgcolor=ft.Colors.TRANSPARENT,
+        )
+        assert card.bgcolor == ft.Colors.TRANSPARENT
+
 
 class TestSectionHeader:
     def test_renders_text(self):

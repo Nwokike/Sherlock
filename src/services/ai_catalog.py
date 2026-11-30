@@ -2,9 +2,11 @@
 
 Nothing about a model is invented here: ids, tier (`rate_hint.tier`), latency
 and endpoint type come from the gateway's rows. Sherlock is router-only, so
-every real model the router offers is selectable — high and medium first, but
-low and minimal stay available to the user. The router's own `auto` alias is
-not a model and is excluded.
+every real model the router reports **active right now** is selectable — high
+and medium first, but low and minimal stay available to the user. Rows the
+router marks rate-limited, slow, failed, or untested are not offered, matching
+DDGS, Colab, and LM Router. The router's own `auto` alias is not a model and is
+excluded.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "fetch_catalog",
+    "fetch_fallback_models",
     "fetch_model_rows",
     "fetch_models",
     "rank_models",
@@ -91,8 +94,28 @@ def _usable(entry: dict) -> bool:
         return False
     if not _chat_capable(entry):
         return False
-    # `slow`/`untested` are still usable models; only a failed row is dropped.
-    return str(entry.get("status") or "active").lower() != "failed"
+    # DDGS/Colab/LM Router only offer rows the gateway reports active at
+    # startup. `untested` is the gateway's word for rate-limited; `slow` and
+    # `failed` are also unusable right now. A missing status is an ordinary
+    # OpenAI-style row and stays selectable.
+    status = str(entry.get("status") or "").strip().lower()
+    return not status or status == "active"
+
+
+def _fallback_usable(entry: dict) -> bool:
+    """A model the fallback walk may try after every active model failed.
+
+    The picker never lists these rows, but a rate-limited tier can recover
+    between the catalog fetch and the request. `failed` is the one status that
+    is not worth a request. This is what lets the walk cover the router's
+    whole chat catalog (well past 15 models) before reporting failure.
+    """
+    model_id = str(entry.get("id") or "").lower()
+    if not model_id or model_id == "auto":
+        return False
+    if not _chat_capable(entry):
+        return False
+    return str(entry.get("status") or "").strip().lower() != "failed"
 
 
 def _latency_caption(latency: int) -> str:
@@ -103,26 +126,26 @@ def _latency_caption(latency: int) -> str:
     return f"{latency / 1000:.1f}s"
 
 
-def rank_rows(catalog: list[dict]) -> list[dict]:
-    """Every offered model, fastest high/medium first, all tiers kept.
+def rank_rows(catalog: list[dict], *, include_inactive: bool = False) -> list[dict]:
+    """Rank the router's chat models.
 
+    The picker uses the default active-only view, fastest high/medium first,
+    all tiers kept. The fallback walk uses `include_inactive=True`: active
+    rows first, then every non-failed chat model the router reported, so a
+    temporary rate limit cannot end the walk before the catalog is covered.
     Each row carries the gateway metadata plus a display `label` used by the
     Settings pill (e.g. `model-id · high · 120ms`). Plain OpenAI-style rows
     without metadata remain selectable and degrade to the bare id.
     """
-    usable = [entry for entry in catalog if _usable(entry)]
-    if not usable:
-        # Never leave the user with an empty list when the gateway did report
-        # ids: keep real rows even if their metadata looks unusual.
-        usable = [
-            entry
-            for entry in catalog
-            if entry.get("id") and str(entry["id"]).lower() != "auto"
-        ]
+    keep = _fallback_usable if include_inactive else _usable
+    usable = [entry for entry in catalog if keep(entry)]
 
-    def key(entry: dict) -> tuple[int, int, str]:
+    def key(entry: dict) -> tuple:
+        status = str(entry.get("status") or "").strip().lower()
+        availability = 0 if (not status or status == "active") else 1
         tier = _tier(entry)
-        return (_TIER_RANK.get(tier, 4), _latency(entry), str(entry["id"]).lower())
+        ranked = (_TIER_RANK.get(tier, 4), _latency(entry), str(entry["id"]).lower())
+        return (availability, *ranked) if include_inactive else ranked
 
     rows: list[dict] = []
     seen: set[str] = set()
@@ -144,23 +167,40 @@ def rank_rows(catalog: list[dict]) -> list[dict]:
                 "id": model_id,
                 "tier": tier or "unknown",
                 "latency_ms": None if latency >= _UNKNOWN_LATENCY else latency,
-                "status": str(entry.get("status") or "active"),
+                "status": str(entry.get("status") or "active").strip().lower()
+                or "active",
                 "label": " · ".join(parts),
             }
         )
     return rows
 
 
-def rank_models(catalog: list[dict]) -> list[str]:
-    """Ranked model ids (all tiers, fastest high/medium first)."""
-    return [row["id"] for row in rank_rows(catalog)]
+def rank_models(catalog: list[dict], *, include_inactive: bool = False) -> list[str]:
+    """Ranked model ids (active only by default; full non-failed pool on demand)."""
+    return [row["id"] for row in rank_rows(catalog, include_inactive=include_inactive)]
 
 
-async def fetch_model_rows(api_key: str | None, base_url: str) -> list[dict]:
-    """Ranked catalog rows with tier/latency metadata for the UI."""
-    return rank_rows(await fetch_catalog(api_key, base_url))
+async def fetch_model_rows(
+    api_key: str | None, base_url: str, *, include_inactive: bool = False
+) -> list[dict]:
+    """Ranked catalog rows with tier/latency metadata for the UI or fallback."""
+    return rank_rows(
+        await fetch_catalog(api_key, base_url), include_inactive=include_inactive
+    )
 
 
-async def fetch_models(api_key: str | None, base_url: str) -> list[str]:
+async def fetch_models(
+    api_key: str | None, base_url: str, *, include_inactive: bool = False
+) -> list[str]:
     """Ranked model ids from the router."""
-    return [row["id"] for row in await fetch_model_rows(api_key, base_url)]
+    return [
+        row["id"]
+        for row in await fetch_model_rows(
+            api_key, base_url, include_inactive=include_inactive
+        )
+    ]
+
+
+async def fetch_fallback_models(api_key: str | None, base_url: str) -> list[str]:
+    """Every non-failed chat model, active first — the complete retry pool."""
+    return await fetch_models(api_key, base_url, include_inactive=True)

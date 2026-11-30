@@ -364,6 +364,17 @@ def HomeScreen(banner: Control | None = None) -> Control:
 
     def _switch_mode(new_mode: str):
         state.search_mode = new_mode
+        # The Results screen and home banner follow the viewed mode's own
+        # live slot; switching modes must not leave the other mode's
+        # progress object in the shared display slot.
+        state.search_progress = (
+            state.email_progress
+            if new_mode == MODE_EMAIL
+            else state.username_progress
+        )
+        state.results_tab = 0
+        state.results_filter = ""
+        state.filter_reset_version += 1
 
         async def _save():
             try:

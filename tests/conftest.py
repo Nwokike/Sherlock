@@ -80,6 +80,73 @@ def fake_page():
 
 
 @pytest.fixture(autouse=True)
+def _reset_search_flags():
+    """Per-mode scan flags are process-global — never leak across tests."""
+    from core.state import state
+
+    state.is_searching = False
+    state.username_searching = False
+    state.email_searching = False
+    state.search_mode = "username"
+    state.search_progress = None
+    state.username_progress = None
+    state.email_progress = None
+    state.current_username = ""
+    state.email_current = ""
+    state.search_error = None
+    state.ai_job_running = False
+    state.ai_job_result = None
+    state.ai_job_served = ""
+    state.ai_job_error = None
+    state.ai_job_username = ""
+    state.ai_job_version = 0
+    state.pending_ai_result = False
+    state.ai_dialog_open = False
+    state.notifications_enabled = None
+    state.pending_view = None
+    state.pending_target = ""
+    state.pending_results_tab = 0
+    state.results_tab = 0
+    state.results_filter = ""
+    state.filter_reset_version = 0
+    from services import notification_service
+
+    notification_service.center._service = None
+    notification_service.center._epoch = 0
+    notification_service._permission_requested = False
+    notification_service._cpu_warned = False
+    yield
+    state.is_searching = False
+    state.username_searching = False
+    state.email_searching = False
+    state.search_mode = "username"
+    state.search_error = None
+    state.ai_job_running = False
+    state.pending_ai_result = False
+    state.ai_dialog_open = False
+    state.pending_view = None
+    state.pending_target = ""
+    state.pending_results_tab = 0
+    state.results_tab = 0
+    state.results_filter = ""
+    state.filter_reset_version = 0
+    notification_service.center._service = None
+    notification_service.center._epoch = 0
+    notification_service._permission_requested = False
+    notification_service._cpu_warned = False
+
+
+@pytest.fixture(autouse=True)
+def _reset_job_registry():
+    """Process-global scan jobs/engines are shared — never leak across tests."""
+    from services.job_registry import registry
+
+    registry.reset_for_tests()
+    yield
+    registry.reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
 def _reset_shared_http_client():
     """Fresh shared httpx client per test — its proxy-keyed cache would
     otherwise leak a (possibly monkeypatched-away) client across tests."""

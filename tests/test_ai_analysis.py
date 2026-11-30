@@ -220,22 +220,18 @@ def test_fallback_refreshes_the_catalog_once(monkeypatch):
     assert refreshes == [1]
 
 
-def test_fallback_stops_at_the_attempt_limit(monkeypatch):
+def test_fallback_walks_the_entire_active_catalog(monkeypatch):
     calls: list[str] = []
+    models = [f"model-{i}" for i in range(20)]
 
     async def fake(markdown, model, base_url):
         calls.append(model)
-        raise RuntimeError("HTTP 503")
+        raise RuntimeError("HTTP 429")
 
     monkeypatch.setattr(ai_analysis, "_request", fake)
-    monkeypatch.setattr(ai_analysis, "AI_MAX_ATTEMPTS", 2)
-    with pytest.raises(RuntimeError, match="attempt limit"):
-        asyncio.run(
-            ai_analysis.analyse_with_fallback(
-                "md", ["a", "b", "c", "d"], "http://x"
-            )
-        )
-    assert calls == ["a", "b"]
+    with pytest.raises(RuntimeError, match="after 20 attempt"):
+        asyncio.run(ai_analysis.analyse_with_fallback("md", models, "http://x"))
+    assert calls == models
 
 
 def test_fallback_skips_an_empty_answer(monkeypatch):

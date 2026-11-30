@@ -40,7 +40,39 @@ class AppState:
     search_targets: list[str] | None = None
     target_results: dict | None = None  # {username: SearchProgress}
     search_progress: object | None = None  # SearchProgress | None — keep untyped
+    # Per-mode live slots. Username and email run on separate engines, so a
+    # username scan and an email scan may be live at the same time; the same
+    # mode cannot run twice. `search_progress` mirrors whichever slot the
+    # currently viewed mode owns.
+    username_progress: object | None = None
+    email_progress: object | None = None
+    username_searching: bool = False
+    email_searching: bool = False
+    email_current: str = ""
     progress_version: int = 0
+    # Notification/deep-link intent consumed by AppShell after a new page
+    # mounts. Kept process-global so an activity recreation lands on the
+    # same Results surface.
+    pending_view: str | None = None
+    pending_target: str = ""
+    pending_results_tab: int = 0
+    ui_intent_version: int = 0
+    # Results view state (survives page recreation).
+    results_tab: int = 0
+    results_filter: str = ""
+    filter_reset_version: int = 0
+    # Android notification permission status (None = not checked yet).
+    notifications_enabled: bool | None = None
+    # Process-global AI export job (the dialog and its task are page-bound;
+    # the request and its result must survive a page recreation).
+    ai_job_running: bool = False
+    ai_job_result: str | None = None
+    ai_job_served: str = ""
+    ai_job_error: str | None = None
+    ai_job_username: str = ""
+    ai_job_version: int = 0
+    pending_ai_result: bool = False
+    ai_dialog_open: bool = False
     # Bumped when a NEW query starts, so chunked views reset to their first
     # page even if they stayed mounted.
     scan_generation: int = 0
@@ -259,6 +291,11 @@ class AppState:
         """
         self.is_searching = False
         self.search_progress = None
+        self.username_progress = None
+        self.email_progress = None
+        self.username_searching = False
+        self.email_searching = False
+        self.email_current = ""
         self.progress_version = 0
         self.search_error = None
         self.active_username = ""

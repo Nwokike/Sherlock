@@ -54,9 +54,10 @@ class _UsernameViewData(NamedTuple):
     username: str
 
 
-def _resolve_username_view_data(state) -> _UsernameViewData:
+def _resolve_username_view_data(state, progress=None) -> _UsernameViewData:
     """Read username-mode data without ever raising during render."""
-    progress = state.search_progress
+    if progress is None:
+        progress = state.search_progress
     has_progress = progress is not None and hasattr(progress, "total_sites")
 
     if has_progress:
@@ -183,29 +184,50 @@ def ResultsScreen() -> Control:
     # Force re-render on each progress_version bump
     _ = state.progress_version
 
-    active_progress = state.search_progress
+    # Mode is the user's current view; each mode owns its own live slot, so
+    # switching modes never shows the other mode's progress as this one's.
+    is_email_mode = state.search_mode == MODE_EMAIL
+    active_progress = (
+        state.email_progress if is_email_mode else state.username_progress
+    )
     # Typed snapshot for username mode — never dereference the raw
     # progress object for username rendering (see _resolve_username_view_data).
-    username_view = _resolve_username_view_data(state)
-    # Single source of truth for "a scan is live": the PIPELINE flag, not
-    # progress.is_running (which flips False per-target the moment maigret
-    # returns — owner saw Results say 'finished' while the banner still
-    # counted 504/509). Results and the ActiveScanBanner now agree.
-    is_running = bool(state.is_searching)
+    username_view = _resolve_username_view_data(state, active_progress)
+    # Single source of truth for "a scan is live": the mode's own pipeline
+    # flag, not progress.is_running (which flips False per-target the moment
+    # maigret returns — owner saw Results say 'finished' while the banner
+    # still counted 504/509). Results and the ActiveScanBanner now agree.
+    is_running = bool(
+        state.email_searching if is_email_mode else state.username_searching
+    )
 
-    # When a scan is actively running, derive the display mode from the
-    # progress object itself — not from state.search_mode, which the user
-    # can flip via the Home screen chips without affecting the running scan.
-    if is_running and active_progress is not None:
-        is_email_mode = hasattr(active_progress, "checked_modules")
-    else:
-        is_email_mode = state.search_mode == MODE_EMAIL
-
-    filter_query, set_filter_query = ft.use_state("")
+    filter_query, set_local_filter = ft.use_state(state.results_filter)
     debounced_filter = use_debounce(filter_query, 250)
-    tab_index, set_tab_index = ft.use_state(0)
+
+    def set_filter_query(value: str) -> None:
+        set_local_filter(value)
+
+    # Mirror only the debounced value into process state: typing stays local
+    # (no per-keystroke whole-tree render) while the filter survives a page
+    # recreation. An explicit reset (mode switch / cross-mode notification)
+    # clears the local field through filter_reset_version.
+    def _persist_filter():
+        if state.results_filter != debounced_filter:
+            state.results_filter = debounced_filter
+
+    ft.use_effect(_persist_filter, [debounced_filter])
+
+    def _reset_filter():
+        set_local_filter(state.results_filter)
+
+    ft.use_effect(_reset_filter, [state.filter_reset_version])
+
+    tab_index = state.results_tab
     # A mode switch can leave a tab index from the other mode's tab count.
     tab_index = min(tab_index, 3 if is_email_mode else 2)
+
+    def set_tab_index(value: int) -> None:
+        state.results_tab = value
     # Chunked rendering: the first 150 cards, then 200 more per scroll.
     visible_count, set_visible_count = ft.use_state(150)
     ft.use_effect(
@@ -224,10 +246,14 @@ def ResultsScreen() -> Control:
 
     async def _refresh_results(_e=None):
         """Pull-to-refresh: re-run the query currently on screen."""
-        if state.is_searching:
+        if is_running:
             return
         if is_email_mode:
-            target = state.email_results_address or state.current_username
+            target = (
+                state.email_results_address
+                or state.email_current
+                or getattr(active_progress, "email", None)
+            )
             if target:
                 await controller.start_email_search(target)
         else:
@@ -288,7 +314,11 @@ def ResultsScreen() -> Control:
         domain_url = f"https://{r.get('domain', '')}" if r.get("domain") else None
 
         def _recheck():
-            target = state.email_results_address or state.current_username
+            target = (
+                state.email_results_address
+                or state.email_current
+                or getattr(active_progress, "email", None)
+            )
             module = str(r.get("name") or "")
             if target and module:
                 asyncio.create_task(
@@ -537,6 +567,7 @@ def ResultsScreen() -> Control:
                     ft.Colors.with_opacity(tokens.OPACITY_DIM, ft.Colors.ON_SURFACE),
                     on_click=lambda: set_tab_index(1),
                     selected=tab_index == 1,
+                    bgcolor=ft.Colors.TRANSPARENT,
                 ),
                 StatCard(
                     "Rate Ltd",
@@ -716,6 +747,7 @@ def ResultsScreen() -> Control:
                     ft.Colors.with_opacity(tokens.OPACITY_DIM, ft.Colors.ON_SURFACE),
                     on_click=lambda: set_tab_index(1),
                     selected=tab_index == 1,
+                    bgcolor=ft.Colors.TRANSPARENT,
                 ),
                 StatCard(
                     "Errors",

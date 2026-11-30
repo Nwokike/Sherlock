@@ -48,12 +48,22 @@ class _FakeConnectivity:
 @pytest.fixture
 def controller(fake_page):
     c = AppController(fake_page)
+    state.is_online = True
+    state.is_searching = False
+    state.username_searching = False
+    state.email_searching = False
+    state.search_error = None
+    state.current_username = ""
+    state.email_current = ""
     yield c
     # Restore singleton fields touched by these tests
     state.is_online = True
     state.is_searching = False
+    state.username_searching = False
+    state.email_searching = False
     state.search_error = None
     state.current_username = ""
+    state.email_current = ""
 
 
 def _last_snack(page) -> ft.SnackBar:

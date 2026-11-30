@@ -1,0 +1,680 @@
+"""Android foreground service, notifications and screen wake lock for scans.
+
+The service object is page-bound (flet-notifications methods use the live
+Flet session), while the notifications *center* is process-global: a scan
+started by an old page keeps publishing through whichever page is current,
+and a recreated page re-syncs the same foreground notification.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import time
+from urllib.parse import parse_qs, quote, urlparse
+
+import flet as ft
+
+from core.constants import APP_NAME
+from services.job_registry import registry
+
+logger = logging.getLogger("notifications")
+
+FGS_ID = 1
+DONE_ID = 2
+FAILED_ID = 15
+# One result slot per job kind, so two completions do not overwrite each other.
+DONE_IDS = {"username": DONE_ID, "email": 3, "ai": 4}
+FAILED_IDS = {"username": 12, "email": 13, "ai": 14}
+CHANNEL_ID = "sherlock_jobs"
+CHANNEL_NAME = "Background scans"
+ICON = "ic_stat_sherlock"
+PREFIX = "sherlock://results"
+
+try:
+    import flet_notifications as ftn
+except ImportError:  # desktop/test installs without the plugin
+    ftn = None
+
+# Partial CPU wake lock, process-global: it must outlive the page that started
+# the scan and be released by the job that ends it (process death releases it).
+_cpu_lock = None
+_permission_requested = False
+_cpu_warned = False
+
+
+def _android_activity():
+    """The running Android activity, using the Flet/Kivy class fallbacks."""
+    try:
+        from jnius import autoclass
+    except Exception:
+        return None
+    for cls_name in (
+        os.getenv("MAIN_ACTIVITY_HOST_CLASS_NAME"),
+        "ng.kiri.sherlock.MainActivity",
+        "com.flet.serious_python_android.MainActivity",
+        "net.flet.MainActivity",
+        "com.flet.flet_android.MainActivity",
+        "org.kivy.android.PythonActivity",
+    ):
+        if not cls_name:
+            continue
+        try:
+            host = autoclass(cls_name)
+            activity = getattr(host, "mActivity", None) or getattr(
+                host, "mCurrentActivity", None
+            )
+            if activity is not None:
+                return activity
+        except Exception:
+            continue
+    return None
+
+
+def _on_android() -> bool:
+    try:
+        from flet import context
+
+        return context.page.platform in (
+            ft.PagePlatform.ANDROID,
+            ft.PagePlatform.ANDROID_TV,
+        )
+    except Exception:
+        return False
+
+
+def _acquire_cpu_lock() -> None:
+    global _cpu_lock, _cpu_warned
+    if _cpu_lock is not None:
+        return
+    activity = _android_activity()
+    if activity is None:
+        if _on_android() and not _cpu_warned:
+            _cpu_warned = True
+            logger.warning(
+                "Partial CPU wake lock unavailable: no Android activity handle"
+            )
+        return
+    try:
+        from jnius import autoclass
+
+        power = activity.getSystemService("power")
+        manager = autoclass("android.os.PowerManager")
+        lock = power.newWakeLock(
+            manager.PARTIAL_WAKE_LOCK, "sherlock:scan"
+        )
+        # 30 minutes is a safety ceiling; normal scans finish far sooner.
+        lock.acquire(30 * 60 * 1000)
+        _cpu_lock = lock
+        logger.info("Partial CPU wake lock acquired")
+    except Exception as exc:
+        if not _cpu_warned:
+            _cpu_warned = True
+            logger.warning("Partial CPU wake lock unavailable: %s", exc)
+
+
+def _release_cpu_lock() -> None:
+    global _cpu_lock
+    lock, _cpu_lock = _cpu_lock, None
+    if lock is None:
+        return
+    try:
+        lock.release()
+        logger.info("Partial CPU wake lock released")
+    except Exception as exc:
+        logger.debug("Partial CPU wake lock release failed: %s", exc)
+
+
+def _native_stop_foreground() -> bool:
+    """Best-effort native stop when no Flet page can issue the plugin call."""
+    activity = _android_activity()
+    if activity is None:
+        return False
+    try:
+        from jnius import autoclass
+
+        service_cls = autoclass(
+            "com.dexterous.flutterlocalnotifications.ForegroundService"
+        )
+        intent = autoclass("android.content.Intent")(activity, service_cls)
+        activity.stopService(intent)
+        manager = activity.getSystemService("notification")
+        manager.cancel(FGS_ID)
+        logger.info("FGS stopped natively (no live page)")
+        return True
+    except Exception as exc:
+        logger.debug("Native FGS stop unavailable: %s", exc)
+        return False
+
+
+def intent_for(mode: str, target: str) -> str:
+    if mode == "ai":
+        return f"sherlock://ai?target={quote(target, safe='')}"
+    return (
+        f"{PREFIX}?mode={quote(mode, safe='')}"
+        f"&target={quote(target, safe='')}"
+    )
+
+
+def parse_intent(payload: str | None) -> tuple[str, str] | None:
+    if not payload:
+        return None
+    try:
+        parsed = urlparse(payload)
+        if parsed.scheme != "sherlock":
+            return None
+        query = parse_qs(parsed.query)
+        target = (query.get("target") or [""])[0]
+        if parsed.netloc == "ai" and target:
+            return "ai", target
+        if parsed.netloc != "results":
+            return None
+        mode = (query.get("mode") or [""])[0]
+        if mode in ("username", "email") and target:
+            return mode, target
+    except Exception:
+        pass
+    return None
+
+
+class NotificationService:
+    """One page's Notifications + Wakelock instances."""
+
+    def __init__(self, page: ft.Page) -> None:
+        self.page = page
+        self.notifications = None
+        self.wakelock: ft.Wakelock | None = None
+        self._fgs_running: bool | None = None
+        self._signature: tuple | None = None
+        self._permission_checked = False
+        self._wakelock_on = False
+        self._generation = 0
+        try:
+            self.wakelock = ft.Wakelock()
+            if self.wakelock not in page.services:
+                page.services.append(self.wakelock)
+        except Exception as exc:
+            logger.debug("wakelock unavailable: %s", exc)
+        if ftn is None:
+            return
+        try:
+            self.notifications = ftn.Notifications(
+                android_default_icon=ICON,
+                on_tap=self._on_tap,
+                on_action=self._on_action,
+            )
+            if self.notifications not in page.services:
+                page.services.append(self.notifications)
+        except Exception as exc:
+            logger.warning("notification service unavailable: %s", exc)
+            self.notifications = None
+
+    # --- permission ---------------------------------------------------
+    def _is_android(self) -> bool:
+        try:
+            return self.page.platform in (
+                ft.PagePlatform.ANDROID,
+                ft.PagePlatform.ANDROID_TV,
+            )
+        except Exception:
+            return False
+
+    async def request_permission(self) -> bool:
+        global _permission_requested
+        if self.notifications is None:
+            return False
+        from core.state import state
+
+        if _permission_requested:
+            return bool(state.notifications_enabled)
+        _permission_requested = True
+        try:
+            granted = bool(await self.notifications.request_permissions())
+        except Exception as exc:
+            logger.debug("notification permission request failed: %s", exc)
+            _permission_requested = False
+            return False
+        self._permission_checked = True
+        state.notifications_enabled = granted
+        return granted
+
+    async def notifications_enabled(self) -> bool:
+        if self.notifications is None:
+            return False
+        try:
+            return bool(await self.notifications.are_notifications_enabled())
+        except Exception:
+            return False
+
+    async def open_settings(self) -> None:
+        if self.notifications is None:
+            return
+        try:
+            await self.notifications.open_settings()
+        except Exception as exc:
+            logger.debug("notification settings unavailable: %s", exc)
+
+    # --- wake lock ----------------------------------------------------
+    async def set_wakelock(self, on: bool) -> None:
+        if self.wakelock is None or on == self._wakelock_on:
+            return
+        try:
+            await (self.wakelock.enable() if on else self.wakelock.disable())
+            self._wakelock_on = on
+        except Exception as exc:
+            logger.debug("wakelock set(%s) failed: %s", on, exc)
+
+    # --- foreground service ------------------------------------------
+    def _options(self, progress=None):
+        assert ftn is not None
+        return ftn.NotificationOptions(
+            android=ftn.AndroidOptions(
+                channel=ftn.NotificationChannel(
+                    id=CHANNEL_ID,
+                    name=CHANNEL_NAME,
+                    importance=ftn.AndroidImportance.LOW,
+                    play_sound=False,
+                    enable_vibration=False,
+                ),
+                ongoing=True,
+                silent=True,
+                only_alert_once=True,
+                progress=progress,
+            )
+        )
+
+    def _progress(self, checked: int, total: int):
+        assert ftn is not None
+        if total <= 0:
+            return ftn.AndroidProgress(indeterminate=True)
+        value = max(0, min(int(checked), int(total)))
+        return ftn.AndroidProgress(value=value, max=int(total))
+
+    async def update(self, body: str, checked: int, total: int, mode: str, target: str) -> None:
+        if self.notifications is None or not self._is_android():
+            return
+        signature = (body, checked, total)
+        if self._fgs_running is True and signature == self._signature:
+            return
+        generation = self._generation
+        assert ftn is not None
+        if not self._permission_checked:
+            await self.request_permission()
+        actions = (
+            []
+            if mode == "ai"
+            else [ftn.NotificationAction(id="cancel", title="Cancel")]
+        )
+        args = {
+            "id": FGS_ID,
+            "title": APP_NAME,
+            "body": body,
+            "payload": intent_for(mode, target),
+            "start_type": ftn.AndroidServiceStartType.STICKY,
+            "service_types": [ftn.AndroidForegroundServiceType.DATA_SYNC],
+            "actions": actions or None,
+            "options": self._options(self._progress(checked, total)),
+        }
+        try:
+            await asyncio.wait_for(
+                self.notifications.start_foreground_service(**args), 5.0
+            )
+            self._fgs_running = True
+            self._signature = signature
+            if generation != self._generation:
+                # A stop landed while the bridge call was in flight.
+                await asyncio.wait_for(
+                    self.notifications.stop_foreground_service(), 5.0
+                )
+                self._fgs_running = False
+                self._signature = None
+        except Exception as exc:
+            self._signature = None
+            logger.warning("FGS update failed: %s", exc)
+
+    async def stop(self) -> None:
+        self._generation += 1
+        await self.set_wakelock(False)
+        if self.notifications is None or not self._is_android():
+            return
+        if self._fgs_running is False:
+            return
+        try:
+            await asyncio.wait_for(self.notifications.stop_foreground_service(), 5.0)
+            self._fgs_running = False
+            self._signature = None
+            logger.info("FGS stopped")
+        except Exception as exc:
+            logger.debug("FGS stop failed: %s", exc)
+
+    async def notify_done(
+        self, *, ok: bool, title: str, body: str, mode: str, target: str
+    ) -> None:
+        if self.notifications is None or not self._is_android():
+            return
+        assert ftn is not None
+        notification_id = (
+            DONE_IDS if ok else FAILED_IDS
+        ).get(mode, DONE_ID if ok else FAILED_ID)
+        try:
+            await asyncio.wait_for(
+                self.notifications.show(
+                    notification_id,
+                    title=title,
+                    body=body,
+                    payload=intent_for(mode, target),
+                    options=ftn.NotificationOptions(
+                        android=ftn.AndroidOptions(
+                            channel=ftn.NotificationChannel(
+                                id=CHANNEL_ID,
+                                name=CHANNEL_NAME,
+                                importance=ftn.AndroidImportance.LOW,
+                                play_sound=False,
+                                enable_vibration=False,
+                            ),
+                            auto_cancel=True,
+                        )
+                    ),
+                ),
+                5.0,
+            )
+        except Exception as exc:
+            logger.debug("completion notification failed: %s", exc)
+
+    async def cancel_notification(self, notification_id: int) -> None:
+        if self.notifications is None:
+            return
+        try:
+            await asyncio.wait_for(
+                self.notifications.cancel(notification_id), 5.0
+            )
+        except Exception:
+            pass
+
+    # --- events -------------------------------------------------------
+    def _on_tap(self, e) -> None:
+        center.on_tap(getattr(e, "payload", None))
+
+    def _on_action(self, e) -> None:
+        center.on_action(
+            getattr(e, "action_id", ""),
+            getattr(e, "payload", None),
+        )
+
+
+def _job_body(mode: str, target: str, checked: int, total: int, found: int) -> str:
+    if mode == "ai":
+        return "Analysing the dossier with AI…"
+    label = f"@{target}" if mode == "username" else target
+    if total > 0:
+        pct = int(checked / max(total, 1) * 100)
+        return f"Scanning {label} · {checked}/{total} ({pct}%) · {found} found"
+    return f"Scanning {label} · starting…"
+
+
+class NotificationCenter:
+    """Process-global bridge between scan jobs and the current page."""
+
+    def __init__(self) -> None:
+        self._service: NotificationService | None = None
+        self._visible = True
+        self._last_emit = 0.0
+        # Invalidates in-flight update tasks when a job finishes/cancels.
+        self._epoch = 0
+
+    @property
+    def service(self) -> NotificationService | None:
+        return self._service
+
+    def bind(self, service: NotificationService) -> None:
+        self._epoch += 1
+        self._service = service
+        try:
+            service.page.run_task(self._after_bind)
+        except Exception as exc:
+            logger.debug("notification bind sync failed: %s", exc)
+
+    async def _after_bind(self) -> None:
+        if self._service is None:
+            return
+        active = registry.active()
+        if not active:
+            await self._service.stop()
+            _release_cpu_lock()
+            return
+        _acquire_cpu_lock()
+        await self.set_visible(True)
+        job = max(active, key=lambda item: item.started)
+        progress = (
+            _state_progress("email" if job.mode == "email" else "username")
+        )
+        checked = getattr(progress, "checked_modules", 0) or getattr(
+            progress, "checked_sites", 0
+        )
+        total = getattr(progress, "total_modules", 0) or getattr(
+            progress, "total_sites", 0
+        )
+        found = len(getattr(progress, "found", []) or [])
+        await self._service.update(
+            _job_body(job.mode, job.target, checked, total, found),
+            checked,
+            total,
+            job.mode,
+            job.target,
+        )
+
+    def detach(self, service: NotificationService) -> None:
+        if self._service is service:
+            self._service = None
+
+    async def set_visible(self, visible: bool) -> None:
+        self._visible = visible
+        if self._service is None:
+            return
+        await self._service.set_wakelock(visible and registry.active_count() > 0)
+
+    def job_started(self, mode: str, target: str) -> None:
+        # Invalidate any still-pending publishes from the previous job.
+        self._epoch += 1
+        _acquire_cpu_lock()
+        self._emit(mode, target)
+
+    def job_progress(
+        self, mode: str, target: str, checked: int, total: int, found: int
+    ) -> None:
+        if registry.get(mode) is None:
+            return
+        if total <= 0:
+            return
+        now = time.monotonic()
+        if now - self._last_emit < 1.0:
+            return
+        self._last_emit = now
+        self._emit(mode, target)
+
+    def _emit(self, mode: str, target: str) -> None:
+        service = self._service
+        if service is None or registry.get(mode) is None:
+            return
+        progress = _state_progress(mode)
+        checked = getattr(progress, "checked_modules", 0) or getattr(
+            progress, "checked_sites", 0
+        )
+        total = getattr(progress, "total_modules", 0) or getattr(
+            progress, "total_sites", 0
+        )
+        found = len(getattr(progress, "found", []) or [])
+        body = _job_body(mode, target, checked, total, found)
+        epoch = self._epoch
+
+        async def _publish():
+            if epoch != self._epoch:
+                return
+            await service.set_wakelock(
+                self._visible and registry.active_count() > 0
+            )
+            if epoch != self._epoch:
+                if registry.active_count() == 0:
+                    await service.set_wakelock(False)
+                return
+            await service.update(body, checked, total, mode, target)
+
+        try:
+            asyncio.create_task(_publish())
+        except Exception as exc:
+            logger.debug("notification update dispatch failed: %s", exc)
+
+    async def finish(
+        self,
+        mode: str,
+        target: str,
+        *,
+        ok: bool,
+        title: str,
+        body: str,
+        notify: bool = True,
+    ) -> None:
+        # A newer job of the same mode owns the FGS now; never stop it for
+        # the old completion (which may have waited up to 5 s).
+        if registry.get(mode) is not None:
+            return
+        self._epoch += 1
+        stop_epoch = self._epoch
+        service = self._service
+        if service is None:
+            if not [job for job in registry.active() if job.mode != mode]:
+                _release_cpu_lock()
+                _native_stop_foreground()
+            return
+        remaining = [job for job in registry.active() if job.mode != mode]
+        if remaining:
+            job = max(remaining, key=lambda item: item.started)
+            self._emit(job.mode, job.target)
+            if notify:
+                await service.notify_done(
+                    ok=ok, title=title, body=body, mode=mode, target=target
+                )
+            return
+        await service.stop()
+        if self._epoch != stop_epoch:
+            # A new job started while the stop was in flight; its FGS must
+            # be re-issued instead of being left stopped.
+            active = registry.active()
+            if active:
+                job = max(active, key=lambda item: item.started)
+                self._emit(job.mode, job.target)
+            return
+        _release_cpu_lock()
+        if notify:
+            await service.notify_done(
+                ok=ok, title=title, body=body, mode=mode, target=target
+            )
+
+    async def cancelled(self, mode: str) -> None:
+        if registry.get(mode) is not None:
+            return
+        self._epoch += 1
+        stop_epoch = self._epoch
+        service = self._service
+        if service is None:
+            if not [job for job in registry.active() if job.mode != mode]:
+                _release_cpu_lock()
+                _native_stop_foreground()
+            return
+        remaining = [job for job in registry.active() if job.mode != mode]
+        if remaining:
+            job = max(remaining, key=lambda item: item.started)
+            self._emit(job.mode, job.target)
+            return
+        await service.stop()
+        if self._epoch != stop_epoch:
+            active = registry.active()
+            if active:
+                job = max(active, key=lambda item: item.started)
+                self._emit(job.mode, job.target)
+            return
+        _release_cpu_lock()
+
+    def on_tap(self, payload: str | None) -> None:
+        parsed = parse_intent(payload)
+        if parsed is None:
+            return
+        mode, target = parsed
+        from core.state import state
+
+        if mode == "ai":
+            state.pending_ai_result = True
+            state.pending_target = target
+            state.ui_intent_version += 1
+            return
+        same_mode = state.search_mode == mode
+        state.search_mode = mode
+        state.pending_view = "results"
+        state.pending_target = target
+        # Preserve the tab/filter when returning to the same mode; a different
+        # mode starts on Found with no stale filter.
+        if not same_mode:
+            state.results_tab = 0
+            state.results_filter = ""
+            state.filter_reset_version += 1
+        state.pending_results_tab = min(
+            state.results_tab, 2 if mode == "username" else 3
+        )
+        state.ui_intent_version += 1
+        if mode == "username":
+            state.current_username = target
+            state.search_progress = state.username_progress
+        else:
+            state.email_current = target
+            state.search_progress = state.email_progress
+
+    def on_action(self, action_id: str, payload: str | None) -> None:
+        if action_id != "cancel":
+            return
+        parsed = parse_intent(payload)
+        if parsed is None:
+            return
+        mode, _target = parsed
+        if registry.cancel(mode):
+            try:
+                asyncio.create_task(self.cancelled(mode))
+                if registry.active_count() == 0:
+                    asyncio.create_task(_clear_job_descriptor())
+            except Exception:
+                pass
+
+
+async def _clear_job_descriptor() -> None:
+    from core.constants import STORAGE_ACTIVE_JOB
+    from services.storage_service import get_storage
+
+    try:
+        storage = get_storage()
+        for mode in ("username", "email"):
+            await storage.delete(f"{STORAGE_ACTIVE_JOB}_{mode}")
+    except Exception:
+        pass
+
+
+def _state_progress(mode: str):
+    from core.state import state
+
+    if mode == "ai":
+        return None
+    return state.email_progress if mode == "email" else state.username_progress
+
+
+center = NotificationCenter()
+
+__all__ = [
+    "CHANNEL_ID",
+    "DONE_ID",
+    "FAILED_ID",
+    "FGS_ID",
+    "NotificationCenter",
+    "NotificationService",
+    "center",
+    "intent_for",
+    "parse_intent",
+]

@@ -6,8 +6,12 @@ import asyncio
 
 import flet as ft
 
-import components.ai_analysis_dialog as dialog_module
-from components.ai_analysis_dialog import show_ai_analysis_dialog
+import services.ai_job as ai_job_module
+from components.ai_analysis_dialog import (
+    show_ai_analysis_dialog,
+    show_ai_result_dialog,
+)
+from core.state import state
 from tests.flet_tree import walk
 
 
@@ -44,7 +48,7 @@ def test_dialog_shows_markdown_after_analysis(monkeypatch):
             on_attempt(candidates[0])
         return "# Investigation Summary\n\nName: Jane", candidates[0]
 
-    monkeypatch.setattr(dialog_module, "analyse_with_fallback", fake)
+    monkeypatch.setattr(ai_job_module, "analyse_with_fallback", fake)
 
     async def scenario():
         page = _Page()
@@ -79,7 +83,7 @@ def test_dialog_background_reopens_with_the_result(monkeypatch):
         await asyncio.sleep(0.02)
         return "# Investigation Summary\n\nName: Jane", candidates[0]
 
-    monkeypatch.setattr(dialog_module, "analyse_with_fallback", fake)
+    monkeypatch.setattr(ai_job_module, "analyse_with_fallback", fake)
 
     async def scenario():
         page = _Page()
@@ -103,6 +107,10 @@ def test_dialog_background_reopens_with_the_result(monkeypatch):
         background.on_click(None)
         assert page.dialogs == []
         await page.task
+        assert state.pending_ai_result is True
+        assert state.ai_job_result
+        # AppShell calls this on the current/new page.
+        assert show_ai_result_dialog(page) is True
         assert page.dialogs, "result dialog reopens after the background run"
         return page
 
@@ -120,7 +128,7 @@ def test_dialog_surfaces_failure_with_retry(monkeypatch):
     async def failing(markdown, candidates, base_url, on_attempt=None, refresh=None):
         raise RuntimeError("No model answered")
 
-    monkeypatch.setattr(dialog_module, "analyse_with_fallback", failing)
+    monkeypatch.setattr(ai_job_module, "analyse_with_fallback", failing)
 
     async def scenario():
         page = _Page()

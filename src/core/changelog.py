@@ -15,6 +15,8 @@ CHANGELOG: dict[str, str] = {
         "• AI Analysis opens a live preview: spinner while the router works, then a scrollable report with Save and Copy\n"
         "• Run AI Analysis in the background and it reopens with the finished report; also one tap from the results toolbar\n"
         "• Results and network lists render in chunks, so thousands of rows no longer freeze the screen\n"
+        "• AI Analysis works on Android builds that ship dependencies as sitepackages.zip (the prompt is read through zip-aware resources)\n"
+        "• Database statistics scrolls; compressed native libraries cut the APK download size back down\n"
         "• What's New shows one clean bullet per line, Proot-style\n"
         "• Biometric History lock removed — no fingerprint dependency, History opens directly"
     ),

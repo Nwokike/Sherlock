@@ -479,17 +479,20 @@ captures the kwargs Maigret receives so no option can silently become a no-op.
 
 ### AI is router-only (final 2.3.0 decision)
 
-AI in Sherlock is not a chat assistant. It is one optional export: `maigret.ai.get_ai_analysis`
-turns the finished Markdown dossier into a narrative investigation summary. The app therefore
-ships no external OpenAI-compatible key/base settings. The Kiri Router starts with the app and is
-supervised for the whole session (attach to an existing router, otherwise fetch and embed
-`router.kiri.ng/run.py`), and Settings shows its live status plus the full model catalog. Every
-real model the router offers is selectable — high and medium rank first and the fastest of those
-is the default, but low/minimal stay available. The router's own `auto` alias is not a model and
-is excluded. `services/ai_analysis.py` runs the upstream call with stdout/stderr redirected to a
-discard sink so packaged builds without console streams cannot abort mid-analysis. The generated
-report is sent through the router to the selected upstream model; it is not a fully offline
-analysis.
+AI in Sherlock is not a chat assistant. It is one optional export that turns the finished
+Markdown dossier into a narrative investigation summary. The app therefore ships no external
+OpenAI-compatible key/base settings. The Kiri Router starts with the app and is supervised for the
+whole session (attach to an existing router, otherwise fetch and embed `router.kiri.ng/run.py`),
+and Settings shows its live status plus the full model catalog. Every real model the router
+offers is selectable — high and medium rank first and the fastest of those is the default, but
+low/minimal stay available. The router's own `auto` alias is not a model and is excluded.
+
+`services/ai_analysis.py` keeps maigret's analyst prompt but reads it through
+`importlib.resources`, with a direct `zipfile` fallback for Android's `sitepackages.zip`, and
+performs the same streaming chat-completions request itself with httpx. This avoids the upstream
+filesystem loader (`Errno 20`) and its stdout token printing without patching upstream code. The
+generated report is sent through the router to the selected upstream model; it is not a fully
+offline analysis.
 
 ### Email option parity (holehe-v2 1.0.3)
 

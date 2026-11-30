@@ -561,13 +561,22 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                 color=AppColors.PRIMARY,
             ),
             content=ft.Container(
-                content=ft.Markdown(
-                    stats,
-                    selectable=True,
-                    extension_set=ft.MarkdownExtensionSet.GITHUB_WEB,
+                content=ft.Column(
+                    [
+                        ft.Markdown(
+                            stats,
+                            selectable=True,
+                            extension_set=ft.MarkdownExtensionSet.GITHUB_WEB,
+                        )
+                    ],
+                    scroll=ft.ScrollMode.AUTO,
+                    expand=True,
                 ),
                 width=min(520, max(300, (getattr(page, "width", 0) or 420) - 48)),
                 height=440,
+                padding=ft.Padding(
+                    tokens.SPACE_SM, 0, tokens.SPACE_SM, 0
+                ),
             ),
             actions=[ft.TextButton("Close", on_click=lambda e: page.pop_dialog())],
         )

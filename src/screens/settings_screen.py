@@ -15,42 +15,64 @@ from flet import Control
 
 from components.app_header import AppHeader
 from components.banner_ad import build_banner_ad
+from components.brand_icon import app_icon_image
+from components.pill_dropdown import pill_dropdown
 from components.section_header import SectionHeader
 from core import tokens
 from core.constants import (
-    APP_BUILD_NUMBER,
     APP_NAME,
-    APP_VERSION,
-    STORAGE_BIOMETRIC_LOCK,
+    CONTACT_EMAIL,
+    EMAIL_CONCURRENCY_RANGE,
+    EMAIL_FINGERPRINTS,
+    EMAIL_TIMEOUT_RANGE,
+    GITHUB_REPO_URL,
+    KIRI_APPS_PLAY_URL,
+    KIRI_APPS_URL,
+    MAX_CONNECTIONS_RANGE,
+    PLAY_STORE_URL,
+    PRIVACY_POLICY_URL,
+    REQUEST_TIMEOUT_RANGE,
+    SCAN_DEPTHS,
+    STORAGE_AI_MODEL,
+    STORAGE_AUTO_DISABLE,
     STORAGE_CHECK_DOMAINS,
+    STORAGE_CLOUDFLARE_URL,
     STORAGE_COOKIES_PATH,
     STORAGE_DEEP_ENRICH,
     STORAGE_DNS_RESOLVER,
     STORAGE_EMAIL_CONCURRENCY,
+    STORAGE_EMAIL_FINGERPRINT,
     STORAGE_EMAIL_ONLY_FOUND,
+    STORAGE_EMAIL_RETRY,
     STORAGE_EMAIL_TIMEOUT,
     STORAGE_ENRICHMENT_MODE,
+    STORAGE_EXCLUDE_TAGS,
     STORAGE_EXCLUSIONS,
     STORAGE_EXTRACT_INFO,
     STORAGE_I2P_PROXY,
+    STORAGE_IGNORE_IDS,
+    STORAGE_INCLUDE_TAGS,
     STORAGE_LOCAL_DB,
     STORAGE_MANIFEST,
     STORAGE_MAX_CONNECTIONS,
     STORAGE_NO_PASSWORD_RECOVERY,
     STORAGE_NSFW,
+    STORAGE_PERMUTE,
     STORAGE_PROXY_URL,
     STORAGE_RECURSIVE_SEARCH,
     STORAGE_RETRIES,
-    STORAGE_SAFE_SEARCH,
     STORAGE_SCAN_DEPTH,
     STORAGE_SEARCH_KEYWORDS,
+    STORAGE_SORT_AZ,
     STORAGE_THEME,
     STORAGE_TIMEOUT,
-    STORAGE_USE_CURL_CFFI,
+    TERMS_OF_SERVICE_URL,
+    clamp_range,
 )
 from core.logger_handler import get_telemetry_snapshot, in_memory_log_handler
 from core.notify import show_snack
-from core.theme import AppColors, is_dark_mode
+from core.platform_services import clipboard
+from core.theme import AppColors
 from state.app_state import AppStateCtx
 from state.controller_ctx import ControllerMethodsCtx
 
@@ -61,16 +83,29 @@ def _setting_row(
     icon: ft.IconData,
     title: str,
     subtitle: str,
-    trailing: Control,
-    stacked: bool = False,
+    trailing: Control | None = None,
+    *,
+    stacked: bool | None = None,
+    value: str | None = None,
+    on_tap=None,
 ) -> ft.Container:
-    """Reusable settings row with icon + text + trailing control.
+    """Settings row: icon, title, subtitle, optional live value + control.
 
-    On narrow screens (`stacked=True`) the trailing control moves to its
-    own line below the description instead of competing for horizontal
-    space — SegmentedButtons and Sliders otherwise squeeze the subtitle
-    or overflow on phones. Wide layouts are unchanged.
+    Mirrors Proot's row: on a narrow page (or phone width) the trailing value
+    and control move to a second, indented line; `on_tap` makes the whole row
+    tappable. `stacked=None` auto-detects the page width.
     """
+    if stacked is None:
+        try:
+            from flet import context
+
+            page_ctx = context.page
+        except Exception:
+            page_ctx = None
+        from core.layout import is_narrow
+
+        stacked = is_narrow(page_ctx)
+
     icon_box = ft.Container(
         content=ft.Icon(
             icon,
@@ -100,18 +135,53 @@ def _setting_row(
         expand=True,
     )
 
+    tail_controls: list[Control] = []
+    if value is not None:
+        tail_controls.append(
+            ft.Text(
+                value,
+                size=tokens.FONT_XS,
+                color=ft.Colors.ON_SURFACE,
+                text_align=ft.TextAlign.RIGHT,
+                no_wrap=False,
+            )
+        )
+    if trailing is not None:
+        tail_controls.append(trailing)
+    if on_tap is not None and trailing is None and value is None:
+        tail_controls.append(
+            ft.Icon(
+                ft.Icons.CHEVRON_RIGHT_ROUNDED,
+                size=tokens.ICON_SM,
+                color=ft.Colors.ON_SURFACE_VARIANT,
+            )
+        )
+
+    stretches = isinstance(trailing, (ft.Slider, ft.SegmentedButton))
+    tail_row = (
+        ft.Row(
+            controls=tail_controls,
+            spacing=tokens.SPACE_XS,
+            tight=True,
+            alignment=ft.MainAxisAlignment.END,
+        )
+        if tail_controls
+        else None
+    )
+
     if stacked:
-        # Sliders and SegmentedButtons stretch across the second line;
-        # switches/buttons keep their natural size under the text indent.
-        stretches = isinstance(trailing, (ft.Slider, ft.SegmentedButton))
         trailing_line = ft.Row(
             controls=[
                 ft.Container(width=tokens.ICON_BACKDROP + tokens.SPACE_MD),
-                (ft.Row(controls=[trailing], expand=True) if stretches else trailing),
+                (
+                    ft.Row(controls=[tail_row], expand=True)
+                    if stretches and tail_row is not None
+                    else (tail_row or ft.Container(width=0))
+                ),
             ],
             spacing=0,
         )
-        content = ft.Column(
+        content: Control = ft.Column(
             controls=[
                 ft.Row(
                     controls=[icon_box, text_col],
@@ -124,7 +194,7 @@ def _setting_row(
         )
     else:
         content = ft.Row(
-            controls=[icon_box, text_col, trailing],
+            controls=[icon_box, text_col, *(tail_controls or [])],
             spacing=tokens.SPACE_MD,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
         )
@@ -137,7 +207,26 @@ def _setting_row(
             top=tokens.SPACE_MD,
             bottom=tokens.SPACE_MD,
         ),
+        on_click=on_tap,
+        ink=on_tap is not None,
     )
+
+
+def _router_status_line(state) -> str:
+    """Honest, never-alarming router status (Colab wording)."""
+    status = str(getattr(state, "ai_router_status", "") or "")
+    port = getattr(state, "ai_router_port", None)
+    if status == "ready" and port:
+        return f"Running on 127.0.0.1:{port} — replies are being served."
+    if status == "ready":
+        return "Running — replies are being served."
+    if status == "stopped":
+        return "The local model router stopped. It restarts automatically."
+    if status == "unavailable":
+        return "No local model router is running. It starts automatically."
+    if status == "starting":
+        return "Looking for a local model router…"
+    return "Router status unknown."
 
 
 def _settings_card(controls: list[Control]) -> ft.Container:
@@ -166,10 +255,8 @@ def SettingsScreen(banner: Control | None = None) -> Control:
     except Exception:
         page = None
 
-    # Narrow screens stack each setting's control under its description —
-    # one-line rows squeeze subtitles and overflow SegmentedButtons.
-    narrow = bool(page and getattr(page, "width", None) and page.width < 600)
     is_mobile = bool(page and hasattr(page, "platform") and page.platform.is_mobile())
+    sample_choice, set_sample_choice = ft.use_state("25")
 
     async def _on_theme_change(val: str):
         if val == "system":
@@ -180,9 +267,9 @@ def SettingsScreen(banner: Control | None = None) -> Control:
             new_mode = ft.ThemeMode.DARK
         page.theme_mode = new_mode
         state.theme_mode = new_mode
-        from services.storage_service import StorageService
+        from services.storage_service import get_storage
 
-        storage = StorageService(page)
+        storage = get_storage(page)
         await storage.set(STORAGE_THEME, val)
         await storage.flush()
         try:
@@ -275,21 +362,34 @@ def SettingsScreen(banner: Control | None = None) -> Control:
             asyncio.create_task(controller.refresh_sites())
 
     def _on_timeout_change(val: str):
-        state.timeout = int(val)
-        asyncio.create_task(_persist(STORAGE_TIMEOUT, val))
+        state.timeout = clamp_range(int(val), REQUEST_TIMEOUT_RANGE)
+        asyncio.create_task(_persist(STORAGE_TIMEOUT, str(state.timeout)))
 
     def _on_email_timeout_change(val: str):
-        state.email_timeout = int(val)
-        asyncio.create_task(_persist(STORAGE_EMAIL_TIMEOUT, val))
+        state.email_timeout = clamp_range(int(val), EMAIL_TIMEOUT_RANGE)
+        asyncio.create_task(_persist(STORAGE_EMAIL_TIMEOUT, str(state.email_timeout)))
 
     def _on_email_concurrency_change(val: str):
-        state.email_concurrency = max(5, min(30, int(val)))
-        asyncio.create_task(_persist(STORAGE_EMAIL_CONCURRENCY, val))
+        # Persist exactly what the slider shows — no silent clamp mismatch.
+        state.email_concurrency = clamp_range(int(val), EMAIL_CONCURRENCY_RANGE)
+        asyncio.create_task(
+            _persist(STORAGE_EMAIL_CONCURRENCY, str(state.email_concurrency))
+        )
 
     def _toggle_email_only_found(val: bool):
         state.email_only_found = val
         asyncio.create_task(
             _persist(STORAGE_EMAIL_ONLY_FOUND, "true" if val else "false")
+        )
+
+    def _on_email_fingerprint(val: str):
+        state.email_fingerprint = val
+        asyncio.create_task(_persist(STORAGE_EMAIL_FINGERPRINT, val))
+
+    def _toggle_email_retry(val: bool):
+        state.email_retry_failed = bool(val)
+        asyncio.create_task(
+            _persist(STORAGE_EMAIL_RETRY, "true" if val else "false")
         )
 
     def _on_proxy_change(val: str):
@@ -321,6 +421,7 @@ def SettingsScreen(banner: Control | None = None) -> Control:
         asyncio.create_task(
             _persist(STORAGE_DEEP_ENRICH, "true" if val else "false")
         )
+        _guard_recursive_support()
 
     def _on_cookies_change(val: str):
         cleaned = (val or "").strip()
@@ -338,19 +439,201 @@ def SettingsScreen(banner: Control | None = None) -> Control:
             _persist(STORAGE_CHECK_DOMAINS, "true" if val else "false")
         )
 
-    def _toggle_biometric_lock(val: bool):
-        state.biometric_lock = bool(val)
-        if not val:
-            state.history_unlocked = False
+    def _on_cloudflare_change(val: str):
+        state.cloudflare_bypass_url = (val or "").strip()
         asyncio.create_task(
-            _persist(STORAGE_BIOMETRIC_LOCK, "true" if val else "false")
+            _persist(STORAGE_CLOUDFLARE_URL, state.cloudflare_bypass_url)
         )
 
+    def _toggle_permute(val: bool):
+        state.permute_usernames = bool(val)
+        asyncio.create_task(_persist(STORAGE_PERMUTE, "true" if val else "false"))
+
+    def _on_list_setting(val: str, attr: str, key: str):
+        items = [item.strip() for item in (val or "").split(",") if item.strip()]
+        setattr(state, attr, items)
+        asyncio.create_task(_persist(key, ",".join(items)))
+        if attr in ("include_tags", "exclude_tags") and controller.refresh_sites:
+            # Tag filters change the site dictionary; reload it like depth.
+            asyncio.create_task(controller.refresh_sites())
+
+    def _toggle_sort_az(val: bool):
+        state.sort_results_az = bool(val)
+        asyncio.create_task(_persist(STORAGE_SORT_AZ, "true" if val else "false"))
+
+    def _toggle_auto_disable(val: bool):
+        state.auto_disable_unhealthy = bool(val)
+        asyncio.create_task(
+            _persist(STORAGE_AUTO_DISABLE, "true" if val else "false")
+        )
+
+    def _on_ai_model(val: str):
+        state.ai_model = (val or "").strip()
+        asyncio.create_task(_persist(STORAGE_AI_MODEL, state.ai_model))
+
+    async def _refresh_ai_models(_e=None):
+        models = await controller.fetch_ai_models()
+        if models:
+            show_snack(
+                page,
+                f"{len(models)} model(s) available",
+                bgcolor=AppColors.SUCCESS,
+            )
+        else:
+            show_snack(
+                page,
+                "The router has not reported any models yet.",
+                bgcolor=AppColors.WARNING,
+            )
+
+    async def _import_targets(_e=None):
+        from core.platform_services import file_picker
+
+        files = await file_picker().pick_files(
+            dialog_title="Import identifiers",
+            file_type=ft.FilePickerFileType.CUSTOM,
+            allowed_extensions=["txt", "csv"],
+            with_data=True,
+        )
+        if not files:
+            return
+        picked = files[0]
+        raw = picked.bytes
+        if not raw and picked.path:
+            from pathlib import Path
+
+            raw = Path(picked.path).read_bytes()
+        if not raw:
+            show_snack(page, "That file is empty.", bgcolor=AppColors.WARNING)
+            return
+        entries = []
+        for line in raw.decode("utf-8", "replace").splitlines():
+            value = line.strip()
+            if not value or value.startswith("#"):
+                continue
+            # Maigret input files accept `id_type:value`; the app's primary
+            # scan is username, so keep the value side.
+            if ":" in value:
+                prefix, candidate = value.split(":", 1)
+                if prefix in {"username", "email"}:
+                    value = candidate.strip()
+            if value:
+                entries.append(value)
+        if not entries:
+            show_snack(
+                page, "No identifiers found in that file.", bgcolor=AppColors.WARNING
+            )
+            return
+        await controller.start_search(",".join(entries))
+        if controller.show_results:
+            controller.show_results()
+        show_snack(
+            page,
+            f"Scanning {len(entries)} identifier(s) from {picked.name}",
+            bgcolor=AppColors.SUCCESS,
+        )
+
+    async def _run_database_update(_e=None):
+        show_snack(page, "Downloading the latest site database…")
+        if not controller.update_database:
+            return
+        result = await controller.update_database()
+        if result.get("error"):
+            show_snack(
+                page,
+                f"Database update failed: {result['error']}",
+                bgcolor=AppColors.ERROR,
+                duration=10000,
+            )
+
+    async def _open_database_stats(_e=None):
+        if not controller.database_stats:
+            return
+        stats = await controller.database_stats()
+        if not stats:
+            show_snack(page, "Database statistics unavailable.", bgcolor=AppColors.ERROR)
+            return
+        dlg = ft.AlertDialog(
+            title=ft.Text(
+                "Maigret Database Statistics",
+                size=tokens.FONT_MD,
+                weight=ft.FontWeight.BOLD,
+                color=AppColors.PRIMARY,
+            ),
+            content=ft.Container(
+                content=ft.Markdown(
+                    stats,
+                    selectable=True,
+                    extension_set=ft.MarkdownExtensionSet.GITHUB_WEB,
+                ),
+                width=min(520, max(300, (getattr(page, "width", 0) or 420) - 48)),
+                height=440,
+            ),
+            actions=[ft.TextButton("Close", on_click=lambda e: page.pop_dialog())],
+        )
+        page.show_dialog(dlg)
+
+    def _show_health_report(summary: dict):
+        if not page:
+            return
+        details = summary.get("details") or []
+        if not details:
+            show_snack(page, "All probed sites passed.", bgcolor=AppColors.SUCCESS)
+            return
+        rows = []
+        for item in details:
+            issues = "; ".join(item.get("issues") or [])
+            recs = "; ".join(item.get("recommendations") or [])
+            rows.append(
+                ft.Container(
+                    content=ft.Column(
+                        [
+                            ft.Text(
+                                item.get("site", "?"),
+                                size=tokens.FONT_SM,
+                                weight=ft.FontWeight.W_600,
+                            ),
+                            ft.Text(issues, size=tokens.FONT_XS),
+                            ft.Text(
+                                f"→ {recs}",
+                                size=tokens.FONT_XS,
+                                color=AppColors.PRIMARY,
+                            )
+                            if recs
+                            else ft.Container(height=0),
+                        ],
+                        spacing=2,
+                    ),
+                    padding=ft.Padding(0, tokens.SPACE_XS, 0, tokens.SPACE_XS),
+                )
+            )
+        dlg = ft.AlertDialog(
+            title=ft.Text(
+                f"DB Health · {summary.get('ok', 0)}/{summary.get('sample', 0)} OK",
+                size=tokens.FONT_MD,
+                weight=ft.FontWeight.BOLD,
+                color=AppColors.PRIMARY,
+            ),
+            content=ft.Container(
+                content=ft.ListView(rows, spacing=0, expand=True),
+                width=360,
+                height=380,
+            ),
+            actions=[
+                ft.TextButton("Close", on_click=lambda e: page.pop_dialog()),
+            ],
+        )
+        page.show_dialog(dlg)
+
     async def _run_db_health_check(e=None):
-        show_snack(page, "DB health: probing 25 sites… (takes up to a minute)")
+        size = None if sample_choice == "All" else int(sample_choice)
+        label = "all enabled sites" if size is None else f"{size} random sites"
+        show_snack(page, f"DB health: probing {label}…")
         try:
             if controller.run_db_health:
-                await controller.run_db_health()
+                summary = await controller.run_db_health(size)
+                if summary and not summary.get("error"):
+                    _show_health_report(summary)
         except Exception as exc:
             # Fire-and-forget tasks eat exceptions — never let this die
             # silently (owner saw exactly that on device).
@@ -371,6 +654,13 @@ def SettingsScreen(banner: Control | None = None) -> Control:
         asyncio.create_task(controller.refresh_sites())
 
     def _toggle_recursive_search(val: bool):
+        if val and not (state.extract_info or state.deep_enrich):
+            show_snack(
+                page,
+                "Recursive search needs Parse or Deep Enrichment — enable one first.",
+                bgcolor=AppColors.WARNING,
+            )
+            return
         state.recursive_search = val
         asyncio.create_task(
             _persist(STORAGE_RECURSIVE_SEARCH, "true" if val else "false")
@@ -379,10 +669,30 @@ def SettingsScreen(banner: Control | None = None) -> Control:
     def _toggle_extract_info(val: bool):
         state.extract_info = val
         asyncio.create_task(_persist(STORAGE_EXTRACT_INFO, "true" if val else "false"))
+        _guard_recursive_support()
+
+    def _guard_recursive_support():
+        """Recursive search cannot run without parsed IDs or deep enrichment.
+
+        Turning both sources off must also turn recursion off — otherwise the
+        toggle stays ON while the second pass can never find a target.
+        """
+        if state.recursive_search and not (state.extract_info or state.deep_enrich):
+            state.recursive_search = False
+            asyncio.create_task(_persist(STORAGE_RECURSIVE_SEARCH, "false"))
+            show_snack(
+                page,
+                "Recursive search turned off — it needs Parse or Deep Enrichment.",
+                bgcolor=AppColors.WARNING,
+            )
 
     def _on_max_connections_change(val: str):
-        state.max_connections = max(10, min(100, int(val)))
-        asyncio.create_task(_persist(STORAGE_MAX_CONNECTIONS, val))
+        state.max_connections = clamp_range(
+            int(val), MAX_CONNECTIONS_RANGE
+        )
+        asyncio.create_task(
+            _persist(STORAGE_MAX_CONNECTIONS, str(state.max_connections))
+        )
 
     def _on_retries_change(val: str):
         state.retries = int(val)
@@ -392,24 +702,12 @@ def SettingsScreen(banner: Control | None = None) -> Control:
         state.dns_resolver = val
         asyncio.create_task(_persist(STORAGE_DNS_RESOLVER, val))
 
-    def _toggle_use_curl_cffi(val: bool):
-        state.use_curl_cffi = val
-        asyncio.create_task(_persist(STORAGE_USE_CURL_CFFI, "true" if val else "false"))
-
-    def _toggle_safe_search(val: bool):
-        state.safe_search = val
-        state.nsfw_enabled = not val
-        asyncio.create_task(_persist(STORAGE_SAFE_SEARCH, "true" if val else "false"))
-        asyncio.create_task(_persist(STORAGE_NSFW, "false" if val else "true"))
-        if controller.refresh_sites:
-            asyncio.create_task(controller.refresh_sites())
-
     async def _persist(key: str, value: str):
         from flet import context
 
-        from services.storage_service import StorageService
+        from services.storage_service import get_storage
 
-        storage = StorageService(context.page)
+        storage = get_storage(context.page)
         await storage.set(key, value)
 
     # ─── Cards ──────────────────────────────────────────────────────────
@@ -495,7 +793,6 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                 on_change=lambda e: _toggle_recursive_search(e.control.value),
                 active_color=ft.Colors.PRIMARY,
             ),
-            stacked=narrow,
         ),
         ft.Divider(
             height=1,
@@ -510,7 +807,6 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                 on_change=lambda e: _toggle_extract_info(e.control.value),
                 active_color=ft.Colors.PRIMARY,
             ),
-            stacked=narrow,
         ),
         ft.Divider(
             height=1,
@@ -525,7 +821,6 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                 on_change=lambda e: _toggle_exclusions(e.control.value),
                 active_color=ft.Colors.PRIMARY,
             ),
-            stacked=narrow,
         ),
         ft.Divider(
             height=1,
@@ -534,13 +829,12 @@ def SettingsScreen(banner: Control | None = None) -> Control:
         _setting_row(
             ft.Icons.BLOCK_ROUNDED,
             "Include Adult Sites",
-            "Include NSFW, dating, and adult networks in scans",
+            f"Include Maigret's {state.adult_sites_total} porn-tagged networks",
             ft.Switch(
                 value=state.nsfw_enabled,
                 on_change=lambda e: _toggle_nsfw(e.control.value),
                 active_color=ft.Colors.PRIMARY,
             ),
-            stacked=narrow,
         ),
         ft.Divider(
             height=1,
@@ -563,7 +857,6 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                 ),
                 show_selected_icon=False,
             ),
-            stacked=narrow,
         ),
     ]
     if not is_mobile:
@@ -592,7 +885,6 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                         ),
                         show_selected_icon=False,
                     ),
-                    stacked=narrow,
                 ),
             ]
         )
@@ -603,14 +895,18 @@ def SettingsScreen(banner: Control | None = None) -> Control:
         [
             _setting_row(
                 ft.Icons.SECURITY_ROUNDED,
-                "Stealth TLS (curl-cffi)",
-                "Chrome 131 JA3/H2 fingerprint to bypass WAF 403 blocks",
-                ft.Switch(
-                    value=getattr(state, "use_curl_cffi", True),
-                    on_change=lambda e: _toggle_use_curl_cffi(e.control.value),
-                    active_color=ft.Colors.PRIMARY,
+                "TLS Fingerprint",
+                "Profile for the 18 impersonation-backed checks — the other "
+                "163 use plain HTTP (mostly HTTP/1.1)",
+                pill_dropdown(
+                    "Fingerprint",
+                    ft.Icons.SECURITY_ROUNDED,
+                    [key for key, _label in EMAIL_FINGERPRINTS],
+                    getattr(state, "email_fingerprint", "auto"),
+                    _on_email_fingerprint,
+                    tooltip="TLS profile for curl-cffi validators",
+                    labels=dict(EMAIL_FINGERPRINTS),
                 ),
-                stacked=narrow,
             ),
             ft.Divider(
                 height=1,
@@ -622,8 +918,8 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                 "Max wait time per email check (holehe)",
                 ft.Slider(
                     value=float(state.email_timeout),
-                    min=5,
-                    max=30,
+                    min=EMAIL_TIMEOUT_RANGE[0],
+                    max=EMAIL_TIMEOUT_RANGE[1],
                     divisions=5,
                     label=f"{state.email_timeout}s",
                     active_color=AppColors.PRIMARY,
@@ -631,7 +927,6 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                         str(int(e.control.value))
                     ),
                 ),
-                stacked=narrow,
             ),
             ft.Divider(
                 height=1,
@@ -643,8 +938,8 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                 "Parallel checks — lower is stealthier, higher is faster",
                 ft.Slider(
                     value=float(getattr(state, "email_concurrency", 12)),
-                    min=4,
-                    max=30,
+                    min=EMAIL_CONCURRENCY_RANGE[0],
+                    max=EMAIL_CONCURRENCY_RANGE[1],
                     divisions=13,
                     label=f"{getattr(state, 'email_concurrency', 12)}",
                     active_color=AppColors.PRIMARY,
@@ -652,7 +947,21 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                         str(int(e.control.value))
                     ),
                 ),
-                stacked=narrow,
+            ),
+            ft.Divider(
+                height=1,
+                color=ft.Colors.with_opacity(tokens.OPACITY_SUBTLE, ft.Colors.OUTLINE),
+            ),
+            _setting_row(
+                ft.Icons.RESTART_ALT_ROUNDED,
+                "Retry Blocked Checks",
+                "Re-run rate-limited and unavailable validators once at half "
+                "concurrency",
+                ft.Switch(
+                    value=getattr(state, "email_retry_failed", False),
+                    on_change=lambda e: _toggle_email_retry(e.control.value),
+                    active_color=ft.Colors.PRIMARY,
+                ),
             ),
             ft.Divider(
                 height=1,
@@ -667,7 +976,6 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                     on_change=lambda e: _toggle_email_only_found(e.control.value),
                     active_color=ft.Colors.PRIMARY,
                 ),
-                stacked=narrow,
             ),
             ft.Divider(
                 height=1,
@@ -675,14 +983,14 @@ def SettingsScreen(banner: Control | None = None) -> Control:
             ),
             _setting_row(
                 ft.Icons.PASSWORD_ROUNDED,
-                "Skip Password Recovery",
-                "Skip platforms that only expose password-recovery endpoints — faster scans, fewer recovery hints",
+                "Skip Adobe Recovery Probe",
+                "The only holehe-v2 validator (1 of 181) with password-"
+                "recovery metadata",
                 ft.Switch(
                     value=state.no_password_recovery,
                     on_change=lambda e: _toggle_no_password_recovery(e.control.value),
                     active_color=ft.Colors.PRIMARY,
                 ),
-                stacked=narrow,
             ),
             ft.Divider(
                 height=1,
@@ -693,24 +1001,15 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                 "Search Keywords",
                 "Comma-separated — matches get a KEYWORD badge on results",
                 ft.TextField(
+                    text_input_action=ft.TextInputAction.DONE,
                     value=state.search_keywords or "",
                     hint_text="osint, investigator, security",
                     width=200,
-                    border={
-                        ft.ControlState.DEFAULT: ft.OutlineInputBorder(
-                            border_radius=tokens.RADIUS_SM,
-                        ),
-                        ft.ControlState.FOCUSED: ft.OutlineInputBorder(
-                            side=ft.BorderSide(color=ft.Colors.PRIMARY),
-                            border_radius=tokens.RADIUS_SM,
-                        ),
-                    },
                     text_size=tokens.FONT_SM,
                     content_padding=tokens.SPACE_SM,
                     on_submit=lambda e: _on_keywords_change(e.control.value),
                     on_blur=lambda e: _on_keywords_change(e.control.value),
                 ),
-                stacked=narrow,
             ),
             ft.Divider(
                 height=1,
@@ -725,7 +1024,6 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                     on_change=lambda e: _on_deep_enrich_change(e.control.value),
                     active_color=ft.Colors.PRIMARY,
                 ),
-                stacked=narrow,
             ),
         ]
     )
@@ -736,20 +1034,23 @@ def SettingsScreen(banner: Control | None = None) -> Control:
             _setting_row(
                 ft.Icons.TRAVEL_EXPLORE_ROUNDED,
                 "Scan Scope & Depth",
-                "Choose between full sweep or top Alexa-ranked networks",
-                ft.SegmentedButton(
-                    segments=[
-                        ft.Segment(value="all", label=ft.Text("All 5.2k", size=10)),
-                        ft.Segment(value="1000", label=ft.Text("Top 1k", size=10)),
-                        ft.Segment(value="500", label=ft.Text("Top 500", size=10)),
-                    ],
-                    selected=[state.scan_depth or "all"],
-                    on_change=lambda e: _on_scan_depth_change(
-                        e.control.selected[0] if e.control.selected else "all"
-                    ),
-                    show_selected_icon=False,
+                "Full sweep of the loaded database or a top-ranked slice",
+                pill_dropdown(
+                    "Depth",
+                    ft.Icons.TRAVEL_EXPLORE_ROUNDED,
+                    [key for key, _limit in SCAN_DEPTHS],
+                    state.scan_depth or "all",
+                    _on_scan_depth_change,
+                    tooltip="Scan scope: full database or a top-ranked slice",
+                    labels={
+                        key: (
+                            f"All {state.sites_total:,}"
+                            if key == "all" and state.sites_total
+                            else ("All" if key == "all" else f"Top {limit:,}")
+                        )
+                        for key, limit in SCAN_DEPTHS
+                    },
                 ),
-                stacked=narrow,
             ),
             ft.Divider(
                 height=1,
@@ -761,8 +1062,8 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                 "Max parallel requests during username scans (10 - 100)",
                 ft.Slider(
                     value=float(getattr(state, "max_connections", 50)),
-                    min=10,
-                    max=100,
+                    min=MAX_CONNECTIONS_RANGE[0],
+                    max=MAX_CONNECTIONS_RANGE[1],
                     divisions=9,
                     label=f"{getattr(state, 'max_connections', 50)}",
                     active_color=AppColors.PRIMARY,
@@ -770,7 +1071,6 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                         str(int(e.control.value))
                     ),
                 ),
-                stacked=narrow,
             ),
             ft.Divider(
                 height=1,
@@ -779,13 +1079,12 @@ def SettingsScreen(banner: Control | None = None) -> Control:
             _setting_row(
                 ft.Icons.FLASH_ON_ROUNDED,
                 "Bundled Database",
-                "Use local bundled 5.2k database (faster startup)",
+                "Use the bundled database (faster startup)",
                 ft.Switch(
                     value=state.use_local_db,
                     on_change=lambda e: _toggle_local_db(e.control.value),
                     active_color=ft.Colors.PRIMARY,
                 ),
-                stacked=narrow,
             ),
             ft.Divider(
                 height=1,
@@ -797,14 +1096,13 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                 "Maximum connection wait time per site (5s - 60s)",
                 ft.Slider(
                     value=float(state.timeout),
-                    min=5,
-                    max=60,
+                    min=REQUEST_TIMEOUT_RANGE[0],
+                    max=REQUEST_TIMEOUT_RANGE[1],
                     divisions=11,
                     label=f"{state.timeout}s",
                     active_color=AppColors.PRIMARY,
                     on_change=lambda e: _on_timeout_change(str(int(e.control.value))),
                 ),
-                stacked=narrow,
             ),
         ]
     )
@@ -859,23 +1157,9 @@ def SettingsScreen(banner: Control | None = None) -> Control:
             ),
             ft.Container(
                 content=ft.TextField(
+                    text_input_action=ft.TextInputAction.DONE,
                     value=state.custom_manifest,
                     hint_text="https://raw.githubusercontent.com/.../data.json",
-                    border={
-                        ft.ControlState.DEFAULT: ft.OutlineInputBorder(
-                            side=ft.BorderSide(
-                                width=1,
-                                color=ft.Colors.with_opacity(
-                                    tokens.OPACITY_MEDIUM, ft.Colors.OUTLINE
-                                ),
-                            ),
-                            border_radius=tokens.RADIUS_SM,
-                        ),
-                        ft.ControlState.FOCUSED: ft.OutlineInputBorder(
-                            side=ft.BorderSide(width=1, color=ft.Colors.PRIMARY),
-                            border_radius=tokens.RADIUS_SM,
-                        ),
-                    },
                     text_size=tokens.FONT_SM,
                     content_padding=tokens.SPACE_SM,
                     bgcolor=ft.Colors.SURFACE,
@@ -904,17 +1188,146 @@ def SettingsScreen(banner: Control | None = None) -> Control:
 
         show_update_dialog(page)
 
+    installer_labels = {
+        "com.android.vending": "Google Play",
+        "com.apple": "App Store",
+        "com.apple.testflight": "TestFlight",
+    }
+    about_details: list[Control] = []
+    if state.installer_store:
+        about_details.append(
+            _setting_row(
+                ft.Icons.INSTALL_MOBILE_ROUNDED,
+                "Installed From",
+                installer_labels.get(state.installer_store, state.installer_store),
+                ft.Container(width=0),
+            )
+        )
+    if state.install_time:
+        about_details.append(
+            _setting_row(
+                ft.Icons.SCHEDULE_ROUNDED,
+                "Installed",
+                state.install_time,
+                ft.Container(width=0),
+            )
+        )
+    if state.update_time:
+        about_details.append(
+            _setting_row(
+                ft.Icons.UPDATE_ROUNDED,
+                "Last Updated",
+                state.update_time,
+                ft.Container(width=0),
+            )
+        )
+    if state.build_signature:
+        about_details.append(
+            _setting_row(
+                ft.Icons.VERIFIED_USER_ROUNDED,
+                "Build Signature (SHA-256)",
+                state.build_signature,
+                ft.Container(width=0),
+            )
+        )
+
+    # Kiri family rows — same shape as Proot/Asase/KTV About.
+    def _open_external(url: str):
+        async def _go():
+            try:
+                from core.platform_services import url_launcher
+
+                await url_launcher().launch_url(url)
+            except Exception as exc:
+                logger.warning("Could not open %s: %s", url, exc)
+                show_snack(page, f"Couldn't open {url}", bgcolor=AppColors.ERROR)
+
+        asyncio.create_task(_go())
+
+    def _external_icon() -> Control:
+        return ft.Icon(
+            ft.Icons.OPEN_IN_NEW_ROUNDED,
+            size=tokens.ICON_SM,
+            color=ft.Colors.ON_SURFACE_VARIANT,
+        )
+
+    def _divider() -> Control:
+        return ft.Divider(
+            height=1,
+            color=ft.Colors.with_opacity(tokens.OPACITY_SUBTLE, ft.Colors.OUTLINE),
+        )
+
+    store_device = state.installer_store == "com.android.vending" or (
+        page is not None
+        and getattr(page, "platform", None)
+        in (
+            ft.PagePlatform.ANDROID,
+            ft.PagePlatform.IOS,
+            ft.PagePlatform.ANDROID_TV,
+        )
+    )
+    rate_url = PLAY_STORE_URL if store_device else GITHUB_REPO_URL
+    rate_subtitle = "Rate us on Google Play" if store_device else "Star us on GitHub"
+    apps_url = KIRI_APPS_PLAY_URL if store_device else KIRI_APPS_URL
+    family_rows: list[Control] = [
+        _divider(),
+        _setting_row(
+            ft.Icons.MAIL_OUTLINE_ROUNDED,
+            "Contact developer",
+            CONTACT_EMAIL,
+            _external_icon(),
+            on_tap=lambda e: _open_external(f"mailto:{CONTACT_EMAIL}"),
+        ),
+        _divider(),
+        _setting_row(
+            ft.Icons.STAR_ROUNDED,
+            "Rate 5 stars",
+            rate_subtitle,
+            _external_icon(),
+            on_tap=lambda e: _open_external(rate_url),
+        ),
+        _divider(),
+        _setting_row(
+            ft.Icons.APPS_ROUNDED,
+            "More apps from Kiri",
+            "Sherlock, Colab, Shell, KTV Player, Proot Distro and more",
+            _external_icon(),
+            on_tap=lambda e: _open_external(apps_url),
+        ),
+        _divider(),
+        _setting_row(
+            ft.Icons.CODE_ROUNDED,
+            "Source code",
+            "github.com/Nwokike/Sherlock (builds, issues, releases)",
+            _external_icon(),
+            on_tap=lambda e: _open_external(GITHUB_REPO_URL),
+        ),
+        ft.Row(
+            controls=[
+                ft.TextButton(
+                    "Privacy Policy",
+                    icon=ft.Icons.PRIVACY_TIP_ROUNDED,
+                    style=ft.ButtonStyle(color=AppColors.PRIMARY),
+                    on_click=lambda e: _open_external(PRIVACY_POLICY_URL),
+                ),
+                ft.TextButton(
+                    "Terms of Service",
+                    icon=ft.Icons.GAVEL_ROUNDED,
+                    style=ft.ButtonStyle(color=AppColors.PRIMARY),
+                    on_click=lambda e: _open_external(TERMS_OF_SERVICE_URL),
+                ),
+            ],
+            alignment=ft.MainAxisAlignment.SPACE_EVENLY,
+            wrap=True,
+        ),
+    ]
+
     about_card = _settings_card(
         [
             ft.Container(
                 content=ft.Column(
                     controls=[
-                        ft.Image(
-                            src="/icon.svg",
-                            width=48,
-                            height=48,
-                            color=ft.Colors.WHITE if is_dark_mode(page) else None,
-                        ),
+                        app_icon_image(page, size=48),
                         ft.Container(height=tokens.SPACE_SM),
                         ft.Text(
                             APP_NAME,
@@ -924,7 +1337,8 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                         ),
                         ft.Container(
                             content=ft.Text(
-                                f"Version {APP_VERSION} (Build {APP_BUILD_NUMBER})",
+                                f"Version {state.app_version} · build {state.app_build}"
+                                f" · Flet {getattr(ft, '__version__', '')}",
                                 size=tokens.FONT_SM,
                                 color=ft.Colors.with_opacity(
                                     tokens.OPACITY_DIM, ft.Colors.ON_SURFACE
@@ -955,6 +1369,8 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                 ),
                 alignment=ft.Alignment.CENTER,
             ),
+            *about_details,
+            *family_rows,
         ]
     )
 
@@ -963,19 +1379,11 @@ def SettingsScreen(banner: Control | None = None) -> Control:
         [
             ft.Container(
                 content=ft.TextField(
+                    text_input_action=ft.TextInputAction.DONE,
                     value=state.proxy_url,
                     hint_text="socks5://127.0.0.1:1080 or http://proxy:8080 (empty = direct)",
                     label="Proxy URL",
                     prefix_icon=ft.Icons.LANGUAGE_ROUNDED,
-                    border={
-                        ft.ControlState.DEFAULT: ft.OutlineInputBorder(
-                            border_radius=tokens.RADIUS_SM,
-                        ),
-                        ft.ControlState.FOCUSED: ft.OutlineInputBorder(
-                            side=ft.BorderSide(color=ft.Colors.PRIMARY),
-                            border_radius=tokens.RADIUS_SM,
-                        ),
-                    },
                     text_size=tokens.FONT_SM,
                     content_padding=tokens.SPACE_SM,
                     bgcolor=ft.Colors.SURFACE,
@@ -989,19 +1397,11 @@ def SettingsScreen(banner: Control | None = None) -> Control:
             ),
             ft.Container(
                 content=ft.TextField(
+                    text_input_action=ft.TextInputAction.DONE,
                     value=state.i2p_proxy,
                     hint_text="http://127.0.0.1:4444 (empty = unused)",
                     label="I2P Gateway (optional)",
                     prefix_icon=ft.Icons.LANGUAGE_ROUNDED,
-                    border={
-                        ft.ControlState.DEFAULT: ft.OutlineInputBorder(
-                            border_radius=tokens.RADIUS_SM,
-                        ),
-                        ft.ControlState.FOCUSED: ft.OutlineInputBorder(
-                            side=ft.BorderSide(color=ft.Colors.PRIMARY),
-                            border_radius=tokens.RADIUS_SM,
-                        ),
-                    },
                     text_size=tokens.FONT_SM,
                     content_padding=tokens.SPACE_SM,
                     bgcolor=ft.Colors.SURFACE,
@@ -1015,19 +1415,11 @@ def SettingsScreen(banner: Control | None = None) -> Control:
             ),
             ft.Container(
                 content=ft.TextField(
+                    text_input_action=ft.TextInputAction.DONE,
                     value=state.cookies_path,
                     hint_text="path/to/cookies.txt — auth-gated sites",
                     label="Cookies File (optional)",
                     prefix_icon=ft.Icons.PASSWORD_ROUNDED,
-                    border={
-                        ft.ControlState.DEFAULT: ft.OutlineInputBorder(
-                            border_radius=tokens.RADIUS_SM,
-                        ),
-                        ft.ControlState.FOCUSED: ft.OutlineInputBorder(
-                            side=ft.BorderSide(color=ft.Colors.PRIMARY),
-                            border_radius=tokens.RADIUS_SM,
-                        ),
-                    },
                     text_size=tokens.FONT_SM,
                     content_padding=tokens.SPACE_SM,
                     bgcolor=ft.Colors.SURFACE,
@@ -1060,7 +1452,6 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                             ),
                             active_color=ft.Colors.PRIMARY,
                         ),
-                        stacked=narrow,
                     ),
                 ]
                 if not is_mobile
@@ -1091,7 +1482,6 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                     ),
                     show_selected_icon=False,
                 ),
-                stacked=narrow,
             ),
         ]
     )
@@ -1113,7 +1503,7 @@ def SettingsScreen(banner: Control | None = None) -> Control:
 
         async def _copy_logs(e):
             try:
-                cb = ft.Clipboard()
+                cb = clipboard()
                 current_logs = "\n".join(in_memory_log_handler.get_logs())
                 await cb.set(current_logs)
                 show_snack(page, "Logs copied to clipboard", bgcolor=AppColors.SUCCESS)
@@ -1244,7 +1634,6 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                     icon=ft.Icons.TERMINAL_ROUNDED,
                     on_click=lambda e: _open_terminal(),
                 ),
-                stacked=narrow,
             ),
             ft.Divider(
                 height=1,
@@ -1253,28 +1642,301 @@ def SettingsScreen(banner: Control | None = None) -> Control:
             _setting_row(
                 ft.Icons.HEALTH_AND_SAFETY_ROUNDED,
                 "Database Health Check",
-                "Probe 25 random sites · flags broken ones and excludes them from scans",
-                ft.FilledButton(
-                    "Run Check",
-                    icon=ft.Icons.SEARCH_ROUNDED,
-                    on_click=lambda e: asyncio.create_task(_run_db_health_check(e)),
+                "Choose a sample or probe every enabled site · flags broken ones "
+                "and excludes them from scans",
+                ft.Row(
+                    [
+                        pill_dropdown(
+                            "Sample",
+                            ft.Icons.FILTER_ALT_ROUNDED,
+                            ["25", "100", "500", "All"],
+                            sample_choice,
+                            set_sample_choice,
+                            tooltip="How many random sites to probe",
+                            labels={"All": "All sites"},
+                        ),
+                        ft.FilledButton(
+                            "Run Check",
+                            icon=ft.Icons.SEARCH_ROUNDED,
+                            on_click=lambda e: asyncio.create_task(
+                                _run_db_health_check(e)
+                            ),
+                        ),
+                    ],
+                    spacing=tokens.SPACE_SM,
+                    wrap=True,
                 ),
-                stacked=narrow,
             ),
-            ft.Divider(
-                height=1,
-                color=ft.Colors.with_opacity(tokens.OPACITY_SUBTLE, ft.Colors.OUTLINE),
+        ]
+    )
+
+    def _advanced_text(
+        icon: ft.IconData,
+        title: str,
+        subtitle: str,
+        value: str,
+        hint: str,
+        on_commit,
+        password: bool = False,
+    ) -> ft.Container:
+        return ft.Container(
+            content=ft.Column(
+                [
+                    ft.Row(
+                        [
+                            ft.Icon(
+                                icon, size=tokens.ICON_MD, color=ft.Colors.PRIMARY
+                            ),
+                            ft.Column(
+                                [
+                                    ft.Text(
+                                        title,
+                                        size=tokens.FONT_MD,
+                                        weight=ft.FontWeight.W_500,
+                                    ),
+                                    ft.Text(
+                                        subtitle,
+                                        size=tokens.FONT_XS,
+                                        color=ft.Colors.with_opacity(
+                                            tokens.OPACITY_DIM,
+                                            ft.Colors.ON_SURFACE,
+                                        ),
+                                    ),
+                                ],
+                                spacing=tokens.SPACE_XXS,
+                                expand=True,
+                            ),
+                        ],
+                        spacing=tokens.SPACE_MD,
+                    ),
+                    ft.TextField(
+                        text_input_action=ft.TextInputAction.DONE,
+                        value=value,
+                        hint_text=hint,
+                        password=password,
+                        can_reveal_password=password,
+                        text_size=tokens.FONT_SM,
+                        content_padding=tokens.SPACE_SM,
+                        bgcolor=ft.Colors.SURFACE,
+                        filled=True,
+                        on_submit=lambda e: on_commit(e.control.value),
+                        on_blur=lambda e: on_commit(e.control.value),
+                    ),
+                ],
+                spacing=tokens.SPACE_SM,
             ),
+            padding=ft.Padding(
+                tokens.SPACE_LG, tokens.SPACE_MD, tokens.SPACE_LG, tokens.SPACE_MD
+            ),
+        )
+
+    def _divider() -> ft.Control:
+        return ft.Divider(
+            height=1,
+            color=ft.Colors.with_opacity(tokens.OPACITY_SUBTLE, ft.Colors.OUTLINE),
+        )
+
+    engine_card = _settings_card(
+        [
             _setting_row(
-                ft.Icons.FINGERPRINT_ROUNDED,
-                "Biometric App Lock",
-                "Require fingerprint/face unlock to open History",
+                ft.Icons.SHUFFLE_ROUNDED,
+                "Username Permutation",
+                "Expand multiple usernames into combinations (Maigret --permute)",
                 ft.Switch(
-                    value=state.biometric_lock,
-                    on_change=lambda e: _toggle_biometric_lock(e.control.value),
+                    value=state.permute_usernames,
+                    on_change=lambda e: _toggle_permute(e.control.value),
                     active_color=ft.Colors.PRIMARY,
                 ),
-                stacked=narrow,
+            ),
+            _divider(),
+            _setting_row(
+                ft.Icons.SORT_BY_ALPHA_ROUNDED,
+                "Sort Results A–Z",
+                "Off keeps Maigret's own result order",
+                ft.Switch(
+                    value=state.sort_results_az,
+                    on_change=lambda e: _toggle_sort_az(e.control.value),
+                    active_color=ft.Colors.PRIMARY,
+                ),
+            ),
+            _divider(),
+            _setting_row(
+                ft.Icons.HEALTH_AND_SAFETY_ROUNDED,
+                "Auto-exclude Flagged Sites",
+                "DB health failures stay out of future scans",
+                ft.Switch(
+                    value=state.auto_disable_unhealthy,
+                    on_change=lambda e: _toggle_auto_disable(e.control.value),
+                    active_color=ft.Colors.PRIMARY,
+                ),
+            ),
+            _divider(),
+            _advanced_text(
+                ft.Icons.FILTER_ALT_OFF_ROUNDED,
+                "Ignored IDs",
+                "Comma-separated targets to never scan (Maigret --ignore-ids)",
+                ",".join(state.ignore_ids or []),
+                "e.g. oldname, throwaway",
+                lambda value: _on_list_setting(
+                    value, "ignore_ids", STORAGE_IGNORE_IDS
+                ),
+            ),
+            _divider(),
+            _advanced_text(
+                ft.Icons.SELL_ROUNDED,
+                "Include Tags",
+                "Only scan sites carrying these Maigret tags (comma-separated)",
+                ",".join(state.include_tags or []),
+                "e.g. coding, social",
+                lambda value: _on_list_setting(
+                    value, "include_tags", STORAGE_INCLUDE_TAGS
+                ),
+            ),
+            _divider(),
+            _advanced_text(
+                ft.Icons.BLOCK_ROUNDED,
+                "Exclude Tags",
+                "Skip sites carrying these Maigret tags (comma-separated)",
+                ",".join(state.exclude_tags or []),
+                "e.g. forum, dating",
+                lambda value: _on_list_setting(
+                    value, "exclude_tags", STORAGE_EXCLUDE_TAGS
+                ),
+            ),
+            _divider(),
+            _advanced_text(
+                ft.Icons.CLOUD_ROUNDED,
+                "Cloudflare Bypass (FlareSolverr URL)",
+                "Used for cf_js_challenge / cf_firewall / webgate sites",
+                state.cloudflare_bypass_url,
+                "http://127.0.0.1:8191/v1",
+                _on_cloudflare_change,
+            ),
+            _divider(),
+            _setting_row(
+                ft.Icons.UPLOAD_FILE_ROUNDED,
+                "Import Identifiers From File",
+                "One username per line (Maigret --input-file)",
+                ft.FilledButton(
+                    "Import",
+                    icon=ft.Icons.FOLDER_OPEN_ROUNDED,
+                    on_click=lambda e: asyncio.create_task(_import_targets(e)),
+                ),
+            ),
+            _divider(),
+            _setting_row(
+                ft.Icons.CLOUD_DOWNLOAD_ROUNDED,
+                "Update Site Database",
+                "Download Maigret's latest database and verify its SHA-256",
+                ft.FilledButton(
+                    "Update",
+                    icon=ft.Icons.DOWNLOAD_ROUNDED,
+                    on_click=lambda e: asyncio.create_task(_run_database_update(e)),
+                ),
+            ),
+            _divider(),
+            _setting_row(
+                ft.Icons.INSIGHTS_ROUNDED,
+                "Database Statistics",
+                "Maigret's own site, engine, tag and country census",
+                ft.FilledButton(
+                    "View",
+                    icon=ft.Icons.TABLE_CHART_ROUNDED,
+                    on_click=lambda e: asyncio.create_task(_open_database_stats(e)),
+                ),
+            ),
+        ]
+    )
+
+    model_rows = list(state.ai_model_rows or [])
+    model_ids = [str(row["id"]) for row in model_rows if row.get("id")]
+    model_labels = {
+        str(row["id"]): str(row.get("label") or row["id"])
+        for row in model_rows
+        if row.get("id")
+    }
+    if model_ids:
+        model_control: Control = pill_dropdown(
+            "Model",
+            ft.Icons.SMART_TOY_ROUNDED,
+            model_ids,
+            state.ai_model if state.ai_model in model_ids else model_ids[0],
+            _on_ai_model,
+            tooltip="Every model the Kiri Router offers",
+            labels=model_labels,
+        )
+        model_subtitle = f"{len(model_ids)} model(s) from the Kiri Router"
+    else:
+        model_control = ft.Text(
+            "Waiting for the router's model list…",
+            size=tokens.FONT_XS,
+            color=ft.Colors.ON_SURFACE_VARIANT,
+            italic=True,
+        )
+        model_subtitle = "The router's catalog decides what is offered here"
+
+    router_detail = ft.Container(
+        content=ft.Column(
+            [
+                ft.Text(
+                    _router_status_line(state),
+                    size=tokens.FONT_XS,
+                    color=ft.Colors.ON_SURFACE_VARIANT,
+                ),
+                ft.Text(
+                    state.ai_router_url or "—",
+                    size=tokens.FONT_XS,
+                    color=ft.Colors.ON_SURFACE_VARIANT,
+                    selectable=True,
+                    font_family="monospace",
+                ),
+            ],
+            spacing=tokens.SPACE_XXS,
+        ),
+        padding=ft.Padding(
+            tokens.SPACE_LG + tokens.ICON_BACKDROP,
+            0,
+            tokens.SPACE_LG,
+            tokens.SPACE_MD,
+        ),
+    )
+
+    ai_card = _settings_card(
+        [
+            _setting_row(
+                ft.Icons.ROUTER_ROUNDED,
+                "Kiri Router",
+                "Local model gateway — starts with the app and stays running.",
+            ),
+            router_detail,
+            _divider(),
+            _setting_row(
+                ft.Icons.SUBJECT_ROUNDED,
+                "What it does",
+                "Adds a narrative investigation summary to exported reports. "
+                "The report is sent through your local Kiri Router to the "
+                "model you select.",
+            ),
+            _divider(),
+            _setting_row(
+                ft.Icons.SMART_TOY_ROUNDED,
+                "AI model",
+                model_subtitle,
+                ft.Row(
+                    [
+                        model_control,
+                        ft.IconButton(
+                            ft.Icons.REFRESH_ROUNDED,
+                            icon_size=tokens.ICON_SM,
+                            tooltip="Refresh the model list",
+                            on_click=lambda e: asyncio.create_task(
+                                _refresh_ai_models(e)
+                            ),
+                        ),
+                    ],
+                    spacing=tokens.SPACE_XS,
+                    wrap=True,
+                ),
             ),
         ]
     )
@@ -1298,6 +1960,10 @@ def SettingsScreen(banner: Control | None = None) -> Control:
             performance_card,
             SectionHeader("CUSTOM MANIFEST"),
             manifest_card,
+            SectionHeader("MAIGRET ENGINE"),
+            engine_card,
+            SectionHeader("AI ANALYSIS"),
+            ai_card,
             build_banner_ad(),
             SectionHeader("TROUBLESHOOTING & LOGS"),
             logs_card,

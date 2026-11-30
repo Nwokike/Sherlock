@@ -108,6 +108,32 @@ def _email_export_bytes(format_type: str, app_state) -> bytes | None:
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
+def _report_enrichments(progress, enrichments) -> dict:
+    """Merge each claimed result's scan metadata into the report payload.
+
+    PDF, Markdown, HTML and XMind build their field tables from this map, so
+    attaching the JSON-safe `extra` snapshot (and extracted ids) here makes
+    every export carry the same complete record the on-screen dossier shows.
+    """
+    merged = {key: dict(value) for key, value in (enrichments or {}).items()}
+    for result in getattr(progress, "found", None) or []:
+        key = getattr(result, "url_user", None) or getattr(
+            result, "url_main", None
+        )
+        if not key:
+            continue
+        data = dict(merged.get(key) or {})
+        extra = getattr(result, "extra", None)
+        if isinstance(extra, dict) and extra:
+            data["scan_metadata"] = extra
+        ids = getattr(result, "ids_data", None)
+        if ids:
+            data["extracted_ids"] = ids
+        if data:
+            merged[key] = data
+    return merged
+
+
 def _dashboard_scaffold(body: Control) -> Control:
     """Build the dashboard body container."""
     return ft.Container(content=body, expand=True)
@@ -120,8 +146,10 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
     if active_view == "results":
 
         def _copy_urls(e):
+            from core.platform_services import haptic
+
             try:
-                asyncio.create_task(ft.HapticFeedback().medium_impact())
+                asyncio.create_task(haptic().medium_impact())
             except Exception:
                 pass
 
@@ -138,8 +166,9 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                     r.url_user for r in app_state.search_progress.found if r.url_user
                 ]
                 try:
-                    cb = ft.Clipboard()
-                    await cb.set("\n".join(urls))
+                    from core.platform_services import clipboard
+
+                    await clipboard().set("\n".join(urls))
                     show_snack(
                         page,
                         f"{len(urls)} URL{'s' if len(urls) != 1 else ''} copied",
@@ -154,8 +183,10 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
             asyncio.create_task(_copy())
 
         def _share_urls(e):
+            from core.platform_services import haptic
+
             try:
-                asyncio.create_task(ft.HapticFeedback().light_impact())
+                asyncio.create_task(haptic().light_impact())
             except Exception:
                 pass
 
@@ -169,13 +200,12 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                 ]
                 if not urls:
                     return
-                share_text_content = "\n".join(urls[:20])
+                # Share every discovered URL — no artificial 20-item slice.
+                share_text_content = "\n".join(urls)
                 try:
-                    # Service construction self-registers with the page —
-                    # appending to page.services is redundant and pins a
-                    # reference that defeats Flet's service GC.
-                    share_service = ft.Share()
-                    await share_service.share_text(share_text_content)
+                    from core.platform_services import share
+
+                    await share().share_text(share_text_content)
                 except Exception as ex:
                     logger.warning("Share failed: %s", ex)
 
@@ -201,6 +231,9 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                     if is_email
                     else (app_state.last_results_username or "unknown")
                 )
+                report_enrichments = _report_enrichments(
+                    progress, app_state.enrichments
+                )
 
                 try:
                     from services.cache_service import (
@@ -208,7 +241,87 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                         save_cached_report,
                     )
 
-                    if is_email:
+                    if format_type == "ai":
+                        from services import router
+                        from services.report_service import (
+                            generate_email_markdown_report,
+                            generate_markdown_report,
+                        )
+
+                        # Router-only: the Kiri Router runs for the whole
+                        # session and accepts any bearer token.
+                        ai_base = await router.router_base()
+                        if not ai_base:
+                            raise ValueError(
+                                "The Kiri Router is not running yet — open "
+                                "Settings → AI Analysis and retry."
+                            )
+                        app_state.ai_router_url = ai_base
+
+                        if is_email:
+                            markdown = generate_email_markdown_report(
+                                app_state.email_results_address or "unknown",
+                                list(app_state.email_results or []),
+                            )
+                        else:
+                            markdown = generate_markdown_report(
+                                username=username,
+                                found=list(progress.found),
+                                not_found=list(progress.not_found),
+                                errors=list(progress.errors),
+                                enrichments=report_enrichments,
+                                total_sites=progress.total_sites
+                                or app_state.sites_total,
+                                checked_sites=progress.checked_sites,
+                            )
+                        if not markdown:
+                            raise RuntimeError("No results to analyse")
+
+                        # Every router model is selectable; the stored pick
+                        # is tried first, then the rest of the ranked catalog
+                        # (free tiers rate-limit independently).
+                        from services.ai_catalog import fetch_model_rows
+
+                        async def _read_catalog() -> list[str]:
+                            rows = await fetch_model_rows("any", ai_base)
+                            ids = [row["id"] for row in rows]
+                            if ids:
+                                app_state.ai_model_rows = rows
+                                app_state.ai_models = ids
+                            return ids
+
+                        model_ids = list(app_state.ai_models or [])
+                        if not model_ids:
+                            model_ids = await _read_catalog()
+                        if not model_ids:
+                            raise ValueError(
+                                "The router reported no models — refresh the "
+                                "model list in Settings → AI Analysis."
+                            )
+                        selected = (
+                            app_state.ai_model
+                            if app_state.ai_model in model_ids
+                            else model_ids[0]
+                        )
+                        candidates = [
+                            selected,
+                            *[m for m in model_ids if m != selected],
+                        ]
+
+                        from components.ai_analysis_dialog import (
+                            show_ai_analysis_dialog,
+                        )
+
+                        show_ai_analysis_dialog(
+                            page,
+                            markdown=markdown.decode("utf-8"),
+                            candidates=candidates,
+                            base_url=ai_base,
+                            username=username,
+                            refresh=_read_catalog,
+                        )
+                        return
+                    elif is_email:
                         report_bytes = _email_export_bytes(format_type, app_state)
                         if report_bytes is None:
                             raise ValueError(
@@ -227,8 +340,9 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                                 found=list(progress.found),
                                 not_found=list(progress.not_found),
                                 errors=list(progress.errors),
-                                enrichments=dict(app_state.enrichments or {}),
-                                total_sites=progress.total_sites or 5203,
+                                enrichments=report_enrichments,
+                                total_sites=progress.total_sites
+                                or app_state.sites_total,
                                 checked_sites=progress.checked_sites
                                 or len(progress.found),
                             )
@@ -251,7 +365,7 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                             xmind_path = generate_xmind_case(
                                 username=username,
                                 found=list(progress.found),
-                                enrichments=dict(app_state.enrichments or {}),
+                                enrichments=report_enrichments,
                             )
                             if not xmind_path or not xmind_path.exists():
                                 raise RuntimeError(
@@ -363,8 +477,9 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                                 found=list(progress.found),
                                 not_found=list(progress.not_found),
                                 errors=list(progress.errors),
-                                enrichments=dict(app_state.enrichments or {}),
-                                total_sites=progress.total_sites or 5203,
+                                enrichments=report_enrichments,
+                                total_sites=progress.total_sites
+                                or app_state.sites_total,
                                 checked_sites=progress.checked_sites
                                 or len(progress.found),
                             )
@@ -387,10 +502,12 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                         output.append(f"Total Detected : {len(progress.found)}\n")
                         report_bytes = "".join(output).encode("utf-8")
 
-                    ext = format_type.lower()
+                    ext = "md" if format_type == "ai" else format_type.lower()
                     # Self-registers on construction; a page.services append
                     # would pin it against Flet's service GC.
-                    file_picker = ft.FilePicker()
+                    from core.platform_services import file_picker as shared_picker
+
+                    file_picker = shared_picker()
                     path = await file_picker.save_file(
                         file_name=f"sherlock_{username}.{ext}",
                         allowed_extensions=[ext],
@@ -422,14 +539,18 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
 
                     show_snack(
                         page,
-                        f"Failed to save: {ex!s}",
+                        (
+                            f"AI analysis failed: {ex!s}"
+                            if format_type == "ai"
+                            else f"Failed to save: {ex!s}"
+                        ),
                         bgcolor=AppColors.ERROR,
                         duration=10000,
                     )
 
             asyncio.create_task(_do_export())
 
-        def _show_graph_analysis_dialog(progress, app_state):
+        async def _show_graph_analysis_dialog(progress, app_state):
             from flet import context
 
             page = context.page
@@ -445,14 +566,35 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
             username = app_state.last_results_username or getattr(
                 progress, "username", "target"
             )
-            G = build_identity_graph(
-                username=username,
-                found_accounts=list(progress.found),
-                enrichments=dict(app_state.enrichments or {}),
-                email_results=list(app_state.email_results or []),
-            )
-            analytics = get_graph_analytics(G)
-            cy_data = export_cytoscape_json(G)
+            found = list(progress.found)
+            enrichments = _report_enrichments(progress, app_state.enrichments)
+            email_results = list(app_state.email_results or [])
+
+            def _compute():
+                graph = build_identity_graph(
+                    username=username,
+                    found_accounts=found,
+                    enrichments=enrichments,
+                    email_results=email_results,
+                )
+                return (
+                    graph,
+                    get_graph_analytics(graph),
+                    export_cytoscape_json(graph),
+                )
+
+            try:
+                G, analytics, cy_data = await asyncio.to_thread(_compute)
+            except Exception as exc:
+                logger.exception("Graph analysis failed")
+                from core.notify import show_snack
+
+                show_snack(
+                    page,
+                    f"Graph analysis failed: {exc}",
+                    bgcolor=AppColors.ERROR,
+                )
+                return
 
             metric_row = ft.Row(
                 controls=[
@@ -547,9 +689,10 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                 import json
 
                 try:
-                    cb = ft.Clipboard()
+                    from core.platform_services import clipboard
+
                     if cy_data:
-                        await cb.set(json.dumps(cy_data, indent=2))
+                        await clipboard().set(json.dumps(cy_data, indent=2))
                         from core.notify import show_snack
 
                         show_snack(
@@ -567,8 +710,9 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                     text = export_cypher(G)
                     if not text:
                         raise RuntimeError("empty Cypher export")
-                    cb = ft.Clipboard()
-                    await cb.set(text)
+                    from core.platform_services import clipboard
+
+                    await clipboard().set(text)
                     from core.notify import show_snack
 
                     show_snack(
@@ -592,7 +736,9 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                     )
                     if not saved:
                         raise RuntimeError("pyvis export unavailable")
-                    await ft.UrlLauncher().launch_url(saved.as_uri())
+                    from core.platform_services import url_launcher
+
+                    await url_launcher().launch_url(saved.as_uri())
                 except Exception as exc:
                     logger.warning("Interactive viewer failed: %s", exc)
                     from core.notify import show_snack
@@ -675,7 +821,7 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                                             ),
                                             ft.Text(
                                                 ", ".join(
-                                                    str(m) for m in c["members"][:4]
+                                                    str(m) for m in c["members"]
                                                 ),
                                                 size=tokens.FONT_XS,
                                                 color=ft.Colors.ON_SURFACE_VARIANT,
@@ -686,7 +832,7 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                                         ],
                                         spacing=tokens.SPACE_SM,
                                     )
-                                    for c in communities[:5]
+                                    for c in communities
                                 ]
                                 if communities
                                 else [
@@ -753,8 +899,10 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                                 ),
                                 on_click=lambda e: (
                                     controller.close_dialog(),
-                                    _show_graph_analysis_dialog(
-                                        app_state.search_progress, app_state
+                                    asyncio.create_task(
+                                        _show_graph_analysis_dialog(
+                                            app_state.search_progress, app_state
+                                        )
                                     ),
                                 ),
                             ),
@@ -828,6 +976,23 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                                 on_click=lambda e: (
                                     controller.close_dialog(),
                                     _on_export_click("md"),
+                                ),
+                            ),
+                            ft.ListTile(
+                                title=ft.Text(
+                                    "AI Analysis (.md)",
+                                    weight=ft.FontWeight.W_600,
+                                ),
+                                subtitle=ft.Text(
+                                    "Narrative summary from your local Kiri Router"
+                                ),
+                                leading=ft.Icon(
+                                    ft.Icons.SMART_TOY_ROUNDED,
+                                    color=AppColors.PRIMARY,
+                                ),
+                                on_click=lambda e: (
+                                    controller.close_dialog(),
+                                    _on_export_click("ai"),
                                 ),
                             ),
                             ft.ListTile(
@@ -916,13 +1081,24 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                         tooltip="Share URLs",
                         on_click=_share_urls,
                     ),
-                    ft.IconButton(
-                        icon=ft.Icons.DOWNLOAD_ROUNDED,
-                        tooltip="Export",
-                        on_click=_show_export_dialog,
-                    ),
                 ]
             )
+        _actions.append(
+            ft.IconButton(
+                icon=ft.Icons.SMART_TOY_ROUNDED,
+                tooltip="AI Analysis",
+                on_click=lambda e: _on_export_click("ai"),
+            )
+        )
+        # Export is available in both modes: email supports CSV/JSON/TXT/
+        # Markdown/HTML and AI analysis; PDF/XMind show visible guidance.
+        _actions.append(
+            ft.IconButton(
+                icon=ft.Icons.DOWNLOAD_ROUNDED,
+                tooltip="Export",
+                on_click=_show_export_dialog,
+            )
+        )
         _actions.append(
             ft.IconButton(
                 icon=ft.Icons.REFRESH_ROUNDED,
@@ -935,10 +1111,23 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                 icon=ft.Icons.ARROW_BACK_ROUNDED,
                 on_click=lambda e: controller.go_home(),
             ),
-            title=ft.Text(
-                "Search Results",
-                size=tokens.FONT_LG,
-                weight=ft.FontWeight.W_600,
+            title=ft.Column(
+                [
+                    ft.Text(
+                        "Search Results",
+                        size=tokens.FONT_LG,
+                        weight=ft.FontWeight.W_600,
+                    ),
+                    ft.Text(
+                        "Identity footprint & exports",
+                        size=tokens.FONT_XS,
+                        color=ft.Colors.with_opacity(
+                            tokens.OPACITY_DIM, ft.Colors.ON_SURFACE
+                        ),
+                    ),
+                ],
+                spacing=0,
+                tight=True,
             ),
             center_title=False,
             bgcolor=ft.Colors.TRANSPARENT,
@@ -951,10 +1140,23 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                 icon=ft.Icons.ARROW_BACK_ROUNDED,
                 on_click=lambda e: controller.back(),
             ),
-            title=ft.Text(
-                "Social Networks",
-                size=tokens.FONT_LG,
-                weight=ft.FontWeight.W_600,
+            title=ft.Column(
+                [
+                    ft.Text(
+                        "Social Networks",
+                        size=tokens.FONT_LG,
+                        weight=ft.FontWeight.W_600,
+                    ),
+                    ft.Text(
+                        "Choose networks to scan",
+                        size=tokens.FONT_XS,
+                        color=ft.Colors.with_opacity(
+                            tokens.OPACITY_DIM, ft.Colors.ON_SURFACE
+                        ),
+                    ),
+                ],
+                spacing=0,
+                tight=True,
             ),
             center_title=False,
             bgcolor=ft.Colors.TRANSPARENT,

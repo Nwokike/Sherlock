@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 
 import flet as ft
@@ -34,24 +35,7 @@ def HistoryScreen(banner: Control | None = None) -> Control:
         page = context.page
     except Exception:
         page = None
-    locked = bool(getattr(state, "biometric_lock", False)) and not state.history_unlocked
-    history = [] if locked else (state.history if state.history else [])
-
-    async def _unlock_history():
-        from services.biometric_service import authenticate
-
-        ok = await authenticate("Unlock your search history")
-        if ok:
-            state.history_unlocked = True
-            state.progress_version += 1
-            if page:
-                show_snack(page, "History unlocked", bgcolor=AppColors.SUCCESS)
-        elif page:
-            show_snack(
-                page,
-                "Biometric unlock failed or was cancelled",
-                bgcolor=AppColors.ERROR,
-            )
+    history = state.history if state.history else []
 
     # Hydrate history on mount if empty
     def _hydrate():
@@ -59,11 +43,11 @@ def HistoryScreen(banner: Control | None = None) -> Control:
             if not state.history and page:
                 try:
                     from services.storage_service import (
-                        StorageService,
+                        get_storage,
                         load_history_entries,
                     )
 
-                    storage = StorageService(page)
+                    storage = get_storage(page)
                     raw = await storage.get(STORAGE_HISTORY)
                     entries = load_history_entries(raw)
                     if entries:
@@ -95,9 +79,9 @@ def HistoryScreen(banner: Control | None = None) -> Control:
 
             async def _clear():
                 try:
-                    from services.storage_service import StorageService
+                    from services.storage_service import get_storage
 
-                    storage = StorageService(page)
+                    storage = get_storage(page)
                     await storage.delete(STORAGE_HISTORY)
                     await storage.flush()
                 except Exception:
@@ -168,13 +152,7 @@ def HistoryScreen(banner: Control | None = None) -> Control:
 
         asyncio.create_task(_search())
 
-    if locked:
-        body = EmptyState(
-            title="History locked",
-            message="Biometric unlock is required to view past searches.",
-            icon=ft.Icons.LOCK_ROUNDED,
-        )
-    elif not history:
+    if not history:
         body = EmptyState(
             title="No search history",
             message="Your search history will appear here.",
@@ -318,19 +296,20 @@ def HistoryScreen(banner: Control | None = None) -> Control:
                 def _on_dismiss(e):
                     try:
                         state.history.remove(ent)
-                        import asyncio as _asyncio
 
                         from flet import context
 
-                        from services.storage_service import StorageService
+                        from services.storage_service import get_storage
 
-                        s = StorageService(context.page)
-                        all_entries = list(reversed(state.history))
-                        import json as _json
+                        async def _persist():
+                            storage = get_storage(context.page)
+                            await storage.set(
+                                STORAGE_HISTORY,
+                                json.dumps(list(reversed(state.history))),
+                            )
+                            await storage.flush()
 
-                        _asyncio.create_task(
-                            s.set("sherlock_history", _json.dumps(all_entries))
-                        )
+                        asyncio.create_task(_persist())
                     except Exception:
                         pass
 
@@ -354,15 +333,7 @@ def HistoryScreen(banner: Control | None = None) -> Control:
         )
 
     header_actions = []
-    if locked:
-        header_actions.append(
-            ft.FilledButton(
-                "Unlock",
-                icon=ft.Icons.LOCK_OPEN_ROUNDED,
-                on_click=lambda e: asyncio.create_task(_unlock_history()),
-            )
-        )
-    elif history:
+    if history:
         header_actions.append(
             ft.IconButton(
                 icon=ft.Icons.DELETE_SWEEP_OUTLINED,

@@ -15,6 +15,7 @@ from flet import Control
 
 from core import tokens
 from core.constants import STORAGE_ONBOARDING_DONE
+from core.platform_services import haptic
 from core.theme import AppColors, is_dark_mode
 
 logger = logging.getLogger("OnboardingScreen")
@@ -24,7 +25,7 @@ _SLIDES = [
         "use_app_icon": True,
         "icon": None,
         "color": AppColors.PRIMARY,
-        "title": "Hunt Across\n5,200+ Networks",
+        "title": "Hunt Across\nEvery Network",
         "body": (
             "Scan major social platforms simultaneously — GitHub, X, "
             "Instagram, TikTok, Reddit, Spotify, and more — to find active "
@@ -36,7 +37,7 @@ _SLIDES = [
         "color": AppColors.ACCENT,
         "title": "Email OSINT\nMade Easy",
         "body": (
-            "Switch to Email mode to check 120+ platforms at once. "
+            "Switch to Email mode to check every platform at once. "
             "Uncover masked recovery emails, phone hints, full names, "
             "account creation dates, and more."
         ),
@@ -57,12 +58,9 @@ _SLIDES = [
 def _build_slide(s: dict) -> ft.Column:
     is_dark = is_dark_mode(None)
     if s.get("use_app_icon"):
-        icon_content = ft.Image(
-            src="/icon.svg",
-            width=tokens.ICON_FEATURE,
-            height=tokens.ICON_FEATURE,
-            color=ft.Colors.WHITE if is_dark else None,
-        )
+        from components.brand_icon import app_icon_image
+
+        icon_content = app_icon_image(None, size=tokens.ICON_FEATURE)
         bg_color = ft.Colors.with_opacity(
             0.10, ft.Colors.WHITE if is_dark else AppColors.PRIMARY
         )
@@ -122,9 +120,9 @@ def OnboardingScreen() -> Control:
             if controller.set_onboarding_done:
                 await controller.set_onboarding_done()
             else:
-                from services.storage_service import StorageService
+                from services.storage_service import get_storage
 
-                storage = StorageService(page)
+                storage = get_storage(page)
                 await storage.set(STORAGE_ONBOARDING_DONE, "true")
                 await storage.flush()
         except Exception:
@@ -134,7 +132,7 @@ def OnboardingScreen() -> Control:
 
     def _on_next(e=None):
         with contextlib.suppress(Exception):
-            asyncio.create_task(ft.HapticFeedback().light_impact())
+            asyncio.create_task(haptic().light_impact())
         if is_last:
             asyncio.create_task(_finish())
         else:
@@ -142,23 +140,23 @@ def OnboardingScreen() -> Control:
 
     def _on_skip(e):
         with contextlib.suppress(Exception):
-            asyncio.create_task(ft.HapticFeedback().light_impact())
+            asyncio.create_task(haptic().light_impact())
         asyncio.create_task(_finish())
 
     def _on_swipe(e: ft.DragEndEvent):
         if e.primary_velocity is not None:
             if e.primary_velocity < -200 and not is_last:
                 with contextlib.suppress(Exception):
-                    asyncio.create_task(ft.HapticFeedback().light_impact())
+                    asyncio.create_task(haptic().light_impact())
                 set_page_idx(min(page_idx + 1, len(_SLIDES) - 1))
             elif e.primary_velocity > 200 and page_idx > 0:
                 with contextlib.suppress(Exception):
-                    asyncio.create_task(ft.HapticFeedback().light_impact())
+                    asyncio.create_task(haptic().light_impact())
                 set_page_idx(page_idx - 1)
 
     def _on_dot_click(idx: int):
         with contextlib.suppress(Exception):
-            asyncio.create_task(ft.HapticFeedback().light_impact())
+            asyncio.create_task(haptic().light_impact())
         set_page_idx(idx)
 
     # Dot indicators (tappable)

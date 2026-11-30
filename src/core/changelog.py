@@ -3,6 +3,21 @@ date — works fully offline. One line per release; keep the entry for the
 current APP_VERSION in sync when bumping (guarded by tests)."""
 
 CHANGELOG: dict[str, str] = {
+    "2.3.0": (
+        "• 10,000+ platforms: Maigret 0.6.7 nearly doubles the live database past 10,000 sites\n"
+        "• Every returned field is now shown — dossiers, cards, PDF/HTML/Markdown and graphs render the complete record\n"
+        "• socid-extractor 0.1.2: 272 schemes, URL-aware extraction, fixed Gravatar hashes\n"
+        "• Flet 1.1.4: real installed version/build, pull-to-refresh, themed inputs, responsive settings, smoother 10k-row lists\n"
+        "• No artificial caps: full history and caches, every recursive target, all shared URLs; Top 5k/2.5k scopes added\n"
+        "• Every Maigret engine option exposed: Cloudflare bypass, permutation, tags, ignored IDs, file import, DB update/stats, AI analysis through the built-in Kiri Router (live model list, report sent to the model you pick)\n"
+        "• Recursive discoveries now join the main result set with a “via” tag instead of replacing it; the primary scan is never lost\n"
+        "• Email: TLS profile choice, one retry of blocked checks, and a per-platform re-check from the dossier\n"
+        "• AI Analysis opens a live preview: spinner while the router works, then a scrollable report with Save and Copy\n"
+        "• Run AI Analysis in the background and it reopens with the finished report; also one tap from the results toolbar\n"
+        "• Results and network lists render in chunks, so thousands of rows no longer freeze the screen\n"
+        "• What's New shows one clean bullet per line, Proot-style\n"
+        "• Biometric History lock removed — no fingerprint dependency, History opens directly"
+    ),
     "2.2.0": (
         "• 5,200+ platforms: Maigret 0.6.6 database doubled\n"
         "• Recursive search on by default, category presets, scope-to-filter\n"
@@ -27,5 +42,9 @@ CHANGELOG: dict[str, str] = {
 
 
 def notes_for(version: str) -> str:
-    """Changelog entry for a version, falling back to the latest entry."""
-    return CHANGELOG.get(version) or next(reversed(CHANGELOG.values()), "")
+    """Changelog entry for a version, falling back to the newest entry.
+
+    The dict is newest-first, so the fallback is the first value (not
+    `reversed`, which returned the oldest release).
+    """
+    return CHANGELOG.get(version) or next(iter(CHANGELOG.values()), "")

@@ -1,8 +1,8 @@
 """Application-wide constants."""
 
 APP_NAME = "Sherlock"
-APP_VERSION = "2.2.0"
-APP_BUILD_NUMBER = 12
+APP_VERSION = "2.3.0"
+APP_BUILD_NUMBER = 13
 
 # ── Update & Distribution URLs ─────────────────────────────────────────
 UPDATE_CONFIG_URL = (
@@ -10,6 +10,30 @@ UPDATE_CONFIG_URL = (
 )
 PLAY_STORE_URL = "https://play.google.com/store/apps/details?id=ng.kiri.sherlock"
 GITHUB_RELEASES_URL = "https://github.com/Nwokike/Sherlock/releases/latest"
+GITHUB_REPO_URL = "https://github.com/Nwokike/Sherlock"
+
+# ── Kiri Router engine (Colab/DDGS pattern) ───────────────────────────
+# Fetched live on every cold start; never vendored or version-pinned here.
+KIRI_ENGINE_URL = "https://router.kiri.ng/run.py"
+KIRI_ENGINE_USER_AGENT = f"Sherlock/{APP_VERSION} (+https://router.kiri.ng)"
+KIRI_ROUTER_HOST = "127.0.0.1"
+KIRI_ROUTER_BASE_PORT = 8082
+KIRI_ROUTER_SPAN = 10
+KIRI_PROBE_TIMEOUT = 0.5
+KIRI_HEALTH_TIMEOUT = 2.0
+KIRI_PROBE_MISS_TTL = 30.0
+KIRI_STICKY_COOLDOWN = 60.0
+# Catalog refreshes keep model availability/latency current (Colab cadence).
+KIRI_CATALOG_REFRESH_S = 300.0
+
+# ── Kiri family (About rows) ──────────────────────────────────────────
+CONTACT_EMAIL = "onyeka@kiri.ng"
+KIRI_APPS_URL = "https://kiri.ng/projects"
+KIRI_APPS_PLAY_URL = (
+    "https://play.google.com/store/apps/dev?id=5797833969564243342"
+)
+PRIVACY_POLICY_URL = "https://kiri.ng/privacy"
+TERMS_OF_SERVICE_URL = "https://kiri.ng/terms"
 
 # ── Storage keys ──────────────────────────────────────────────────────
 STORAGE_HISTORY = "sherlock_history"
@@ -26,6 +50,8 @@ STORAGE_SEARCH_MODE = "sherlock_search_mode"
 STORAGE_EMAIL_TIMEOUT = "sherlock_email_timeout"
 STORAGE_EMAIL_CONCURRENCY = "sherlock_email_concurrency"
 STORAGE_EMAIL_ONLY_FOUND = "sherlock_email_only_found"
+STORAGE_EMAIL_FINGERPRINT = "sherlock_email_fingerprint"
+STORAGE_EMAIL_RETRY = "sherlock_email_retry"
 STORAGE_PROXY_URL = "sherlock_proxy_url"
 STORAGE_ENRICHMENT_MODE = "sherlock_enrichment_mode"
 STORAGE_NO_PASSWORD_RECOVERY = "sherlock_no_pw_recovery"
@@ -35,7 +61,6 @@ STORAGE_COOKIES_PATH = "sherlock_cookies_path"
 STORAGE_I2P_PROXY = "sherlock_i2p_proxy"
 STORAGE_CHECK_DOMAINS = "sherlock_check_domains"
 STORAGE_DB_UNHEALTHY = "sherlock_db_unhealthy"
-STORAGE_BIOMETRIC_LOCK = "sherlock_biometric_lock"
 STORAGE_SCAN_DEPTH = "sherlock_scan_depth"
 STORAGE_CACHED_RESULTS = "sherlock_cached_results"
 STORAGE_RECURSIVE_SEARCH = "sherlock_recursive_search"
@@ -43,12 +68,65 @@ STORAGE_EXTRACT_INFO = "sherlock_extract_info"
 STORAGE_MAX_CONNECTIONS = "sherlock_max_connections"
 STORAGE_RETRIES = "sherlock_retries"
 STORAGE_DNS_RESOLVER = "sherlock_dns_resolver"
-STORAGE_USE_CURL_CFFI = "sherlock_use_curl_cffi"
-STORAGE_SAFE_SEARCH = "sherlock_safe_search"
+STORAGE_CLOUDFLARE_URL = "sherlock_cloudflare_url"
+STORAGE_PERMUTE = "sherlock_permute"
+STORAGE_IGNORE_IDS = "sherlock_ignore_ids"
+STORAGE_INCLUDE_TAGS = "sherlock_include_tags"
+STORAGE_EXCLUDE_TAGS = "sherlock_exclude_tags"
+STORAGE_SORT_AZ = "sherlock_sort_az"
+STORAGE_AUTO_DISABLE = "sherlock_auto_disable"
+# Model picked from the Kiri Router catalog (router-only AI). The old key is
+# read once so an existing selection survives the 2.3.0 upgrade.
+STORAGE_AI_MODEL = "sherlock_ai_model"
+LEGACY_STORAGE_AI_MODEL = "sherlock_openai_model"
 
 # ── Search modes ──────────────────────────────────────────────────────
 MODE_USERNAME = "username"
 MODE_EMAIL = "email"
+
+# ── Scan depth options ────────────────────────────────────────────────
+# One source of truth for the depth UI. `None` means the whole loaded
+# database (upstream default, no top slice). Values are user-exposed tiers,
+# never hidden caps; labels and available counts are read live from the DB.
+SCAN_DEPTHS: tuple[tuple[str, int | None], ...] = (
+    ("all", None),
+    ("5000", 5000),
+    ("2500", 2500),
+    ("1000", 1000),
+    ("500", 500),
+)
+SCAN_DEPTH_VALUES = frozenset(key for key, _limit in SCAN_DEPTHS)
+
+
+def depth_limit(depth: str) -> int | None:
+    """Top-N limit for a scan-depth key, or None for the whole database."""
+    for key, limit in SCAN_DEPTHS:
+        if key == depth:
+            return limit
+    return None
+
+
+# ── Numeric control ranges (one source of truth for UI + load clamping) ──
+EMAIL_TIMEOUT_RANGE = (5, 30)
+EMAIL_CONCURRENCY_RANGE = (4, 30)
+REQUEST_TIMEOUT_RANGE = (5, 60)
+MAX_CONNECTIONS_RANGE = (10, 100)
+
+# TLS profiles for holehe-v2's impersonation-backed validators (18 of 181).
+# `auto` follows the device class; the others are explicit curl_cffi targets.
+EMAIL_FINGERPRINTS: tuple[tuple[str, str], ...] = (
+    ("auto", "Auto (device class)"),
+    ("chrome131", "Chrome 131"),
+    ("chrome131_android", "Chrome 131 Android"),
+    ("chrome120", "Chrome 120 (upstream)"),
+)
+EMAIL_FINGERPRINT_VALUES = frozenset(key for key, _label in EMAIL_FINGERPRINTS)
+
+
+def clamp_range(value: int, bounds: tuple[int, int]) -> int:
+    """Keep a stored setting inside the range its control exposes."""
+    low, high = bounds
+    return max(low, min(high, value))
 
 # ── AdMob unit IDs ─────────────────────────────────────────────────────
 AD_BANNER_UNIT_ID = "ca-app-pub-5679949845754640/5131365762"

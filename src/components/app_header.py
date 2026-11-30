@@ -13,9 +13,9 @@ from collections.abc import Callable
 import flet as ft
 
 from core import tokens
-from core.constants import APP_VERSION, STORAGE_THEME
+from core.constants import STORAGE_THEME
 from core.state import state as core_state
-from core.theme import AppColors, is_dark_mode
+from core.theme import AppColors
 
 logger = logging.getLogger("AppHeader")
 
@@ -80,7 +80,7 @@ def _build_version_chip(page: ft.Page | None) -> ft.Control:
         )
     return ft.Container(
         content=ft.Text(
-            f"v{APP_VERSION}",
+            f"v{core_state.app_version}",
             size=11,
             weight=ft.FontWeight.BOLD,
             color=ft.Colors.ON_SURFACE_VARIANT,
@@ -131,9 +131,9 @@ def AppHeader(
 
         async def _persist():
             try:
-                from services.storage_service import StorageService
+                from services.storage_service import get_storage
 
-                storage = StorageService(page)
+                storage = get_storage(page)
                 await storage.set(STORAGE_THEME, mode_str)
             except Exception as ex:
                 logger.warning("Failed to persist cycled theme: %s", ex)
@@ -144,17 +144,14 @@ def AppHeader(
         except Exception:
             pass
 
-    # Left: icon + optional title column (KTV Player: use SVG everywhere, MarkItDown: tint white on dark)
-    is_dark = is_dark_mode(page)
+    # Left: icon + optional title column (KTV Player: use SVG everywhere,
+    # MarkItDown: tint white on dark). SVG travels as bytes — Flet 1.1's
+    # desktop client cannot load a local SVG path.
+    from components.brand_icon import app_icon_image
+
     left_controls: list[ft.Control] = [
         ft.Container(
-            content=ft.Image(
-                src="/icon.svg",
-                width=32,
-                height=32,
-                color=ft.Colors.WHITE if is_dark else None,
-                fit=ft.BoxFit.CONTAIN,
-            ),
+            content=app_icon_image(page, size=32),
             width=32,
             height=32,
             alignment=ft.Alignment.CENTER,

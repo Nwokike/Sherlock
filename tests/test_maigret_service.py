@@ -87,12 +87,13 @@ def test_query_notify_accumulation():
 
 def test_sherlock_service_load_sites():
     async def scenario():
+        state.scan_depth = "all"
         state.nsfw_enabled = False
         state.ignore_exclusions = False
         svc = SherlockService()
         count = await svc.load_sites(force=True)
-        # maigret 0.6.6 ships ~5,200 enabled sites (was ~2,600 in 0.6.5)
-        assert count > 4000
+        # maigret 0.6.7 ships ~10,300 username-type enabled sites.
+        assert count > 9000
         assert state.sites_total == count
         assert len(state.sites_cache) == count
 
@@ -266,9 +267,7 @@ class TestRecursiveTargetExtraction:
             },
             "bob": {"Reddit": {"ids_links": []}},
         }
-        got = _collect_recursive_targets(
-            containers, self._stub_db(), ["alice", "bob"], cap=20
-        )
+        got = _collect_recursive_targets(containers, self._stub_db(), ["alice", "bob"])
         assert got == {"vkuser": "vk_id", "secondaryuser": "username"}
 
     def test_dedupes_against_already_scanned(self):
@@ -277,20 +276,19 @@ class TestRecursiveTargetExtraction:
         containers = {
             "alice": {"X": {"ids_usernames": {"alice": "username"}}},
         }
-        got = _collect_recursive_targets(
-            containers, self._stub_db(), ["Alice"], cap=20
-        )
+        got = _collect_recursive_targets(containers, self._stub_db(), ["Alice"])
         assert got == {}
 
-    def test_cap_bounds_secondary_targets(self):
+    def test_all_secondary_targets_are_kept(self):
         from services.sherlock_service import _collect_recursive_targets
 
         containers = {
             f"s{i}": {"X": {"ids_usernames": {f"u{i}": "username"}}}
             for i in range(30)
         }
-        got = _collect_recursive_targets(containers, self._stub_db(), [], cap=5)
-        assert len(got) == 5
+        got = _collect_recursive_targets(containers, self._stub_db(), [])
+        # Upstream parity: no artificial cap on discovered targets.
+        assert len(got) == 30
 
     def test_empty_containers_yield_nothing(self):
         from services.sherlock_service import _collect_recursive_targets

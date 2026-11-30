@@ -26,47 +26,62 @@ from components.update_dialog import show_update_dialog
 from core.constants import (
     APP_NAME,
     APP_VERSION,
+    EMAIL_CONCURRENCY_RANGE,
+    EMAIL_FINGERPRINT_VALUES,
+    EMAIL_TIMEOUT_RANGE,
     ERR_GENERIC,
     ERR_INVALID_EMAIL,
     ERR_NETWORK,
+    KIRI_CATALOG_REFRESH_S,
+    LEGACY_STORAGE_AI_MODEL,
+    MAX_CONNECTIONS_RANGE,
     MODE_EMAIL,
     MODE_USERNAME,
     MSG_OFFLINE,
     MSG_ONLINE,
     MSG_SEARCH_OFFLINE,
-    STORAGE_BIOMETRIC_LOCK,
+    REQUEST_TIMEOUT_RANGE,
+    STORAGE_AI_MODEL,
+    STORAGE_AUTO_DISABLE,
     STORAGE_CACHED_RESULTS,
     STORAGE_CACHED_SITES,
     STORAGE_CHECK_DOMAINS,
+    STORAGE_CLOUDFLARE_URL,
     STORAGE_COOKIES_PATH,
     STORAGE_DB_UNHEALTHY,
     STORAGE_DEEP_ENRICH,
     STORAGE_DNS_RESOLVER,
     STORAGE_EMAIL_CONCURRENCY,
+    STORAGE_EMAIL_FINGERPRINT,
     STORAGE_EMAIL_ONLY_FOUND,
+    STORAGE_EMAIL_RETRY,
     STORAGE_EMAIL_TIMEOUT,
     STORAGE_ENRICHMENT_MODE,
+    STORAGE_EXCLUDE_TAGS,
     STORAGE_EXCLUSIONS,
     STORAGE_EXTRACT_INFO,
     STORAGE_HISTORY,
     STORAGE_I2P_PROXY,
+    STORAGE_IGNORE_IDS,
+    STORAGE_INCLUDE_TAGS,
     STORAGE_LOCAL_DB,
     STORAGE_MANIFEST,
     STORAGE_MAX_CONNECTIONS,
     STORAGE_NO_PASSWORD_RECOVERY,
     STORAGE_NSFW,
     STORAGE_ONBOARDING_DONE,
+    STORAGE_PERMUTE,
     STORAGE_PROXY_URL,
     STORAGE_RECURSIVE_SEARCH,
     STORAGE_RETRIES,
-    STORAGE_SAFE_SEARCH,
     STORAGE_SCAN_DEPTH,
     STORAGE_SEARCH_KEYWORDS,
     STORAGE_SEARCH_MODE,
     STORAGE_SELECTED_SITES,
+    STORAGE_SORT_AZ,
     STORAGE_THEME,
     STORAGE_TIMEOUT,
-    STORAGE_USE_CURL_CFFI,
+    clamp_range,
 )
 from core.logger_handler import in_memory_log_handler
 from core.state import state
@@ -75,7 +90,7 @@ from services.ad_service import AdService
 from services.email_service import EmailResult, EmailSearchProgress, EmailService
 from services.enrich_service import EnrichService
 from services.sherlock_service import SearchProgress, SherlockService, SiteResult
-from services.storage_service import StorageService
+from services.storage_service import StorageService, get_storage
 from services.update_service import UpdateService
 from state.controller_ctx import (
     ControllerMethods,
@@ -83,6 +98,45 @@ from state.controller_ctx import (
 )
 
 logger = logging.getLogger("sherlock")
+
+
+def _int_or(raw: str | None, default: int) -> int:
+    """Parse a stored integer without letting one bad value abort settings."""
+    try:
+        return int(raw) if raw is not None else default
+    except (TypeError, ValueError):
+        logger.warning("Ignoring malformed integer setting: %r", raw)
+        return default
+
+
+def _clamped_setting(raw: str | None, default: int, bounds: tuple[int, int]) -> int:
+    """Load a saved number and keep it inside the control's own range.
+
+    Legacy builds could store values the current sliders cannot render (e.g.
+    a concurrency of 1 with a 4–30 slider), which makes Flet raise during the
+    first render. Clamp instead of crashing, and say so once.
+    """
+    value = _int_or(raw, default)
+    clamped = clamp_range(value, bounds)
+    if clamped != value:
+        logger.info(
+            "Adjusted saved setting %d → %d to match its control range %s",
+            value,
+            clamped,
+            bounds,
+        )
+    return clamped
+
+
+def _result_key(result) -> str:
+    """Unique key per claim, so two targets on one site both survive."""
+    return "|".join(
+        (
+            str(getattr(result, "site_name", "") or ""),
+            str(getattr(result, "target", "") or ""),
+            str(getattr(result, "url_user", "") or getattr(result, "url_main", "") or ""),
+        )
+    )
 
 
 class AppController:
@@ -129,6 +183,18 @@ class AppController:
         self._render_dirty: bool = False
         self._pending_enrichments: dict[str, dict] = {}
         self._render_flush_task: asyncio.Task | None = None
+        # Strong references for fire-and-forget tasks (asyncio only keeps
+        # weak refs; a dropped history/video task can be GC'd mid-flight).
+        self._background_tasks: set[asyncio.Task] = set()
+        # Serializes the history read-modify-write across the primary-done
+        # bridge and the final upsert.
+        self._history_lock = asyncio.Lock()
+        # Router supervision cadence: fast while the app is visible, slow
+        # while backgrounded (Colab/DDGS watchdog contract).
+        self._ai_router_background = False
+        # A focused email re-check renders the existing full result set while
+        # it runs; its one-validator progress must not blank the tabs.
+        self._focused_email_scan = False
 
     # --- Lifecycle ----------------------------------------------------
 
@@ -197,7 +263,7 @@ class AppController:
 
         Every bump invalidates every use_context(AppStateCtx) component and
         re-renders + re-diffs + re-encodes the whole tree on the main loop —
-        Flet 0.86.5 has zero internal batching (session.py __updates_scheduler
+        Flet has no time-based render batching (session.py __updates_scheduler
         drains per wake, MessagePack encode inline). Funneling all scan-time
         mutations through this one window keeps the loop free for socket
         receive and click dispatch.
@@ -212,12 +278,7 @@ class AppController:
                     batch = self._pending_enrichments
                     self._pending_enrichments = {}
                     state.enrichments.update(batch)
-                    # Mirror set_enrichment's LRU cap after the batch write.
-                    from core.state import _ENRICHMENT_CAP
-
-                    while len(state.enrichments) > _ENRICHMENT_CAP:
-                        oldest = next(iter(state.enrichments))
-                        del state.enrichments[oldest]
+                    state.enrichment_version += 1
                 # Dirty alone means render — the enrichment tail after a
                 # scan completes also lands here (is_searching already False).
                 state.progress_version += 1
@@ -243,13 +304,12 @@ class AppController:
         self.page.window.min_width = 360
         self.page.window.min_height = 600
 
-        # Register FilePicker singleton. FilePicker extends Service;
-        # self-registers through page._services (see Flet
-        # .venv/controls/services/file_picker.py + service.py:11-19).
-        # Constructing it inline per-call loses the registration on Android.
-        file_picker = ft.FilePicker()
-        self.page.services.append(file_picker)
-        self.page.file_picker = file_picker
+        # One shared FilePicker for the whole session. Flet auto-registers a
+        # Service constructed under a live page; platform_services keeps the
+        # strong reference, so no page.services append is needed.
+        from core.platform_services import file_picker as shared_file_picker
+
+        self.file_picker = shared_file_picker()
 
         # Connectivity service — native listener for device network state.
         # Drives state.is_online (offline banner, transition toasts, and
@@ -262,12 +322,16 @@ class AppController:
         self.page.on_app_lifecycle_state_change = self._on_lifecycle_change
 
         # Init services
-        self.storage = StorageService(self.page)
+        self.storage = get_storage(self.page)
         self.ad_service = AdService(self.page)
         self.sherlock_service = SherlockService()
         self.email_service = EmailService()
         self.enrich_service = EnrichService()
         self.update_service = UpdateService()
+
+        # Ask the platform for the installed app's real version/build/store
+        # (Flet 1.1 Page.get_package_info) before anything reads a version.
+        await self._load_package_info()
 
         # Load saved state
         await self._load_saved_state()
@@ -285,6 +349,9 @@ class AppController:
 
         # Check for remote updates / announcements in background
         self.page.run_task(self.check_for_updates)
+
+        # Keep the Kiri Router attached/embedded for the whole session.
+        self.page.run_task(self._supervise_ai_router)
 
         # Mount the React-style component tree
         from app_shell import AppShell
@@ -307,6 +374,9 @@ class AppController:
             set_onboarding_done=self.set_onboarding_done,
             open_cached_result=self.open_cached_result,
             run_db_health=self.run_db_health,
+            update_database=self.update_database,
+            database_stats=self.database_stats,
+            fetch_ai_models=self.fetch_ai_models,
         )
         self._controller_methods = methods
 
@@ -335,8 +405,71 @@ class AppController:
                 pass
 
         self.page.on_view_pop = _on_system_back
+
+        state.viewport_width = int(getattr(self.page, "width", 0) or 0)
+
+        def _on_resize(e=None):
+            # Page width is not observable; record it and bump so
+            # width-dependent rows (Settings stacks under 600 px) re-render.
+            width = getattr(e, "width", None) or getattr(self.page, "width", 0) or 0
+            state.viewport_width = int(width)
+            state.viewport_version += 1
+
+        self.page.on_resize = _on_resize
         self.page.render(lambda: ControllerMethodsCtx(methods, lambda: AppShell()))
         logger.info("AppShell mounted successfully")
+
+    async def _load_package_info(self) -> None:
+        """Read the built app's version/build/installer from the platform.
+
+        On `flet run` the same call describes the Flet client, not this app,
+        so the result is trusted only when the package name identifies
+        Sherlock. Otherwise the build constants stay authoritative.
+        """
+        if not hasattr(self.page, "get_package_info"):
+            return
+        try:
+            info = await self.page.get_package_info()
+        except Exception as exc:
+            logger.info("Package info unavailable: %s", exc)
+            return
+        package_name = str(getattr(info, "package_name", "") or "")
+        app_name = str(getattr(info, "app_name", "") or "")
+        if not (
+            package_name in {"ng.kiri.sherlock", "sherlock", "Sherlock"}
+            or app_name in {"Sherlock", "sherlock"}
+        ):
+            logger.info(
+                "Package info describes the Flet client (%s/%s) — using build constants",
+                app_name or "?",
+                package_name or "?",
+            )
+            return
+        state.installed_version = str(getattr(info, "version", "") or "")
+        try:
+            state.installed_build = int(getattr(info, "build_number", 0) or 0)
+        except (TypeError, ValueError):
+            state.installed_build = 0
+        state.installer_store = str(getattr(info, "installer_store", "") or "")
+        state.build_signature = str(getattr(info, "build_signature", "") or "")
+        for field, value in (
+            ("install_time", getattr(info, "install_time", None)),
+            ("update_time", getattr(info, "update_time", None)),
+        ):
+            if value is not None:
+                setattr(state, field, value.strftime("%d %b %Y · %H:%M"))
+        if self.update_service:
+            self.update_service.current_build = state.app_build
+        logger.info(
+            "Installed package: v%s (build %s) via %s",
+            state.app_version,
+            state.app_build,
+            state.installer_store or "unknown installer",
+        )
+
+    @staticmethod
+    def _split_tags(raw: str | None) -> list[str]:
+        return [item.strip() for item in (raw or "").split(",") if item.strip()]
 
     async def _load_saved_state(self) -> None:
         """Load saved settings from storage into observable state."""
@@ -365,7 +498,9 @@ class AppController:
 
             timeout_raw = await self.storage.get(STORAGE_TIMEOUT)
             if timeout_raw:
-                state.timeout = int(timeout_raw)
+                state.timeout = _clamped_setting(
+                    timeout_raw, state.timeout, REQUEST_TIMEOUT_RANGE
+                )
 
             local_db_raw = await self.storage.get(STORAGE_LOCAL_DB)
             if local_db_raw:
@@ -400,44 +535,39 @@ class AppController:
 
             email_timeout_raw = await self.storage.get(STORAGE_EMAIL_TIMEOUT)
             if email_timeout_raw:
-                val = int(email_timeout_raw)
-                # Migration: old default 10 → new default 30
-                if val == 10:
-                    state.email_timeout = 30
-                    await self.storage.set(STORAGE_EMAIL_TIMEOUT, "30")
-                else:
-                    state.email_timeout = val
+                state.email_timeout = _clamped_setting(
+                    email_timeout_raw, state.email_timeout, EMAIL_TIMEOUT_RANGE
+                )
 
             conc_raw = await self.storage.get(STORAGE_EMAIL_CONCURRENCY)
             if conc_raw:
-                val = max(5, min(30, int(conc_raw)))
-                # Migration: old default 15 → new default 5
-                if val == 15:
-                    state.email_concurrency = 5
-                    await self.storage.set(STORAGE_EMAIL_CONCURRENCY, "5")
-                else:
-                    state.email_concurrency = val
+                state.email_concurrency = _clamped_setting(
+                    conc_raw, state.email_concurrency, EMAIL_CONCURRENCY_RANGE
+                )
             only_found_raw = await self.storage.get(STORAGE_EMAIL_ONLY_FOUND)
             if only_found_raw is not None:
                 state.email_only_found = only_found_raw == "true"
+            fingerprint_raw = await self.storage.get(STORAGE_EMAIL_FINGERPRINT)
+            if fingerprint_raw in EMAIL_FINGERPRINT_VALUES:
+                state.email_fingerprint = fingerprint_raw
+            retry_raw = await self.storage.get(STORAGE_EMAIL_RETRY)
+            if retry_raw is not None:
+                state.email_retry_failed = retry_raw == "true"
             proxy_raw = await self.storage.get(STORAGE_PROXY_URL)
             if proxy_raw:
                 state.proxy_url = proxy_raw
             enrich_mode_raw = await self.storage.get(STORAGE_ENRICHMENT_MODE)
             if enrich_mode_raw in ("basic", "full"):
-                # Migration: old default basic → new default full
-                if enrich_mode_raw == "basic":
-                    state.enrichment_mode = "full"
-                    await self.storage.set(STORAGE_ENRICHMENT_MODE, "full")
-                else:
-                    state.enrichment_mode = enrich_mode_raw
+                state.enrichment_mode = enrich_mode_raw
 
             no_pw_raw = await self.storage.get(STORAGE_NO_PASSWORD_RECOVERY)
             if no_pw_raw is not None:
                 state.no_password_recovery = no_pw_raw == "true"
 
             scan_depth_raw = await self.storage.get(STORAGE_SCAN_DEPTH)
-            if scan_depth_raw in ("all", "1000", "500"):
+            from core.constants import SCAN_DEPTH_VALUES
+
+            if scan_depth_raw in SCAN_DEPTH_VALUES:
                 state.scan_depth = scan_depth_raw
 
             kw_raw = await self.storage.get(STORAGE_SEARCH_KEYWORDS)
@@ -463,10 +593,6 @@ class AppController:
             cd_raw = await self.storage.get(STORAGE_CHECK_DOMAINS)
             if cd_raw is not None:
                 state.check_domains = cd_raw == "true"
-            bio_raw = await self.storage.get(STORAGE_BIOMETRIC_LOCK)
-            if bio_raw is not None:
-                state.biometric_lock = bio_raw == "true"
-
             rec_raw = await self.storage.get(STORAGE_RECURSIVE_SEARCH)
             if rec_raw is not None:
                 state.recursive_search = rec_raw == "true"
@@ -477,23 +603,44 @@ class AppController:
 
             max_conn_raw = await self.storage.get(STORAGE_MAX_CONNECTIONS)
             if max_conn_raw and max_conn_raw.isdigit():
-                state.max_connections = int(max_conn_raw)
+                state.max_connections = _clamped_setting(
+                    max_conn_raw, state.max_connections, MAX_CONNECTIONS_RANGE
+                )
 
             retries_raw = await self.storage.get(STORAGE_RETRIES)
             if retries_raw and retries_raw.isdigit():
-                state.retries = int(retries_raw)
+                state.retries = _int_or(retries_raw, state.retries)
 
             dns_res_raw = await self.storage.get(STORAGE_DNS_RESOLVER)
             if dns_res_raw in ("async", "threaded"):
                 state.dns_resolver = dns_res_raw
 
-            curl_raw = await self.storage.get(STORAGE_USE_CURL_CFFI)
-            if curl_raw is not None:
-                state.use_curl_cffi = curl_raw == "true"
-
-            safe_raw = await self.storage.get(STORAGE_SAFE_SEARCH)
-            if safe_raw is not None:
-                state.safe_search = safe_raw == "true"
+            state.cloudflare_bypass_url = (
+                await self.storage.get(STORAGE_CLOUDFLARE_URL) or ""
+            )
+            permute_raw = await self.storage.get(STORAGE_PERMUTE)
+            if permute_raw is not None:
+                state.permute_usernames = permute_raw == "true"
+            sort_raw = await self.storage.get(STORAGE_SORT_AZ)
+            if sort_raw is not None:
+                state.sort_results_az = sort_raw == "true"
+            auto_raw = await self.storage.get(STORAGE_AUTO_DISABLE)
+            if auto_raw is not None:
+                state.auto_disable_unhealthy = auto_raw == "true"
+            state.ignore_ids = self._split_tags(
+                await self.storage.get(STORAGE_IGNORE_IDS)
+            )
+            state.include_tags = self._split_tags(
+                await self.storage.get(STORAGE_INCLUDE_TAGS)
+            )
+            state.exclude_tags = self._split_tags(
+                await self.storage.get(STORAGE_EXCLUDE_TAGS)
+            )
+            saved_model = await self.storage.get(STORAGE_AI_MODEL)
+            if not saved_model:
+                # One-time read of the pre-2.3.0 key.
+                saved_model = await self.storage.get(LEGACY_STORAGE_AI_MODEL)
+            state.ai_model = saved_model or ""
 
             cached_res_raw = await self.storage.get(STORAGE_CACHED_RESULTS)
             if cached_res_raw:
@@ -555,21 +702,27 @@ class AppController:
                 self._controller_methods.show_results()
             return
 
-        # NEW SEARCH = PRIORITY: kill any prior activity instantly,
-        # whether it is still running or just draining its tail.
-        self._kill_all_activity(f"username-search[{target_clean}]")
-        self._register_search_task()
-
-        # Offline gate — don't launch a 400-site scan that can only
-        # produce timeouts. History/settings still work offline.
+        # Offline gate — reject before killing a live scan or starting a
+        # flusher that would idle forever.
         if not state.is_online:
             logger.info("Search blocked: device offline")
             self._show_snack(MSG_SEARCH_OFFLINE, duration=10000)
             return
 
+        # NEW SEARCH = PRIORITY: kill any prior activity instantly,
+        # whether it is still running or just draining its tail.
+        self._kill_all_activity(f"username-search[{target_clean}]")
+        self._register_search_task()
+        state.scan_generation += 1
+
         state.current_username = target_clean
         state.is_searching = True
         state.search_error = None
+        state.recursive_targets = 0
+        state.recursive_new_ids = ()
+        state.recursive_current = ""
+        state.recursive_found = 0
+        state.recursive_errors = 0
         # Reset to a fresh USERNAME-typed progress immediately: the UI
         # switches to ResultsScreen before the first scan tick, and a
         # stale EmailSearchProgress here crashes username-mode render.
@@ -611,7 +764,7 @@ class AppController:
             # If this scan was cancelled or superseded by another search, do not clobber state
             if (
                 getattr(result, "is_cancelled", False)
-                or state.current_username != username
+                or state.current_username != target_clean
                 or state.search_mode != MODE_USERNAME
             ):
                 logger.info(
@@ -625,7 +778,7 @@ class AppController:
 
             state.is_searching = False
             state.last_results = {
-                r.site_name: r
+                _result_key(r): r
                 for r in (result.found + result.not_found + result.errors)
             }
             state.last_results_username = username
@@ -761,6 +914,11 @@ class AppController:
         self._progress_emit_scheduled = True
 
         async def _flush():
+            # The delay lives inside the coroutine: `call_later` is not
+            # thread-safe, so the worker thread makes exactly one
+            # run_coroutine_threadsafe hop.
+            if delay > 0.001:
+                await asyncio.sleep(delay)
             self._progress_emit_scheduled = False
             self._last_progress_emit = time.monotonic()
             snap = self._pending_progress
@@ -769,16 +927,11 @@ class AppController:
                 await self._apply_progress(snap)
                 self._render_dirty = True
 
-        if delay > 0.001:
-            self._main_loop.call_later(
-                delay,
-                lambda: asyncio.run_coroutine_threadsafe(_flush(), self._main_loop),
-            )
-        else:
-            try:
-                asyncio.run_coroutine_threadsafe(_flush(), self._main_loop)
-            except Exception as e:
-                logger.warning("Progress dispatch failed: %s", e)
+        try:
+            asyncio.run_coroutine_threadsafe(_flush(), self._main_loop)
+        except Exception as e:
+            self._progress_emit_scheduled = False
+            logger.warning("Progress dispatch failed: %s", e)
 
     async def _apply_progress(self, progress) -> None:
         """Push a search-progress snapshot into observable state.
@@ -795,6 +948,10 @@ class AppController:
         the active search's target.
         """
         is_email_progress = hasattr(progress, "checked_modules")
+        if is_email_progress and self._focused_email_scan:
+            # The focused re-check keeps the previous full result list on
+            # screen; applying its 1-validator progress would blank it.
+            return
         if is_email_progress and state.search_mode != MODE_EMAIL:
             logger.debug(
                 "Dropping email progress tick while in %s mode", state.search_mode
@@ -816,7 +973,11 @@ class AppController:
         ):
             logger.debug("Dropping stale username progress tick — superseded scan")
             return
-        state.search_progress = progress
+        # Flet 1.1 notifies on same-object assignment, which would re-render
+        # the tree on every worker tick on top of the render flusher. The
+        # object is mutated in place; the flusher owns the UI notification.
+        if state.search_progress is not progress:
+            state.search_progress = progress
 
         # Stream newly discovered found URLs into the enrichment queue
         if (
@@ -846,7 +1007,9 @@ class AppController:
 
     # --- Email Search -------------------------------------------------
 
-    async def start_email_search(self, email: str) -> None:
+    async def start_email_search(
+        self, email: str, *, only_modules: set[str] | None = None
+    ) -> None:
         """Run a holehe email OSINT search with optional enrichment."""
         if not self.email_service or not self.email_service.is_available:
             self._show_snack("Email search is not available.")
@@ -867,33 +1030,46 @@ class AppController:
                 self._controller_methods.show_results()
             return
 
-        # NEW SEARCH = PRIORITY: kill any prior activity instantly,
-        # whether it is still running or just draining its tail.
-        self._kill_all_activity(f"email-search[{email_clean}]")
-        self._register_search_task()
-
-        # Offline gate
+        # Reject offline / malformed input before killing a live scan or
+        # starting a render flusher that would idle forever.
         if not state.is_online:
             logger.info("Email search blocked: device offline")
             self._show_snack(MSG_SEARCH_OFFLINE, duration=10000)
             return
 
-        # Validate email
         from services.email_service import validate_email
 
         if not validate_email(email_clean):
             self._show_snack(ERR_INVALID_EMAIL)
             return
 
+        # NEW SEARCH = PRIORITY: kill any prior activity instantly,
+        # whether it is still running or just draining its tail.
+        self._kill_all_activity(f"email-search[{email_clean}]")
+        self._register_search_task()
+
+        state.scan_generation += 1 if not only_modules else 0
+
+        # A focused re-check updates one validator inside the existing
+        # result set; a full scan replaces it.
+        focused = bool(only_modules)
+        self._focused_email_scan = focused
+        previous_rows = [dict(row) for row in (state.email_results or [])]
+
         state.current_username = email_clean
         state.is_searching = True
         state.search_error = None
-        state.email_results.clear()
+        if not focused:
+            state.email_results.clear()
         # Reset to a fresh EMAIL-typed progress immediately: the UI
         # switches to ResultsScreen before the first scan tick, and a
-        # stale SearchProgress here crashes email-mode render.
+        # stale SearchProgress here crashes email-mode render. A focused
+        # re-check keeps the existing rows visible instead.
         email_progress = EmailSearchProgress(email=email_clean, is_running=True)
-        state.search_progress = email_progress
+        if focused:
+            state.search_progress = None
+        else:
+            state.search_progress = email_progress
         state.progress_version += 1
         logger.info("WATCHDOG: email search START %r", email_clean)
 
@@ -911,7 +1087,11 @@ class AppController:
                 timeout=state.email_timeout,
                 skip_password_recovery=state.no_password_recovery,
                 concurrency=getattr(state, "email_concurrency", 15),
-                use_curl_cffi=getattr(state, "use_curl_cffi", True),
+                fingerprint=getattr(state, "email_fingerprint", "auto"),
+                retry_failed=bool(
+                    getattr(state, "email_retry_failed", False)
+                ),
+                only_modules=only_modules,
                 proxy=getattr(state, "proxy_url", "") or "",
             )
             # If this scan was cancelled or superseded by another search, do not clobber state
@@ -959,6 +1139,47 @@ class AppController:
                     + result.unavailable
                 )
             ]
+            if focused:
+                # Replace only the re-checked platform, keep every other row
+                # and its counts. The Results screen falls back to
+                # state.email_results when no live progress is set.
+                merged = {
+                    str(row.get("name") or ""): row for row in previous_rows
+                }
+                for row in all_results:
+                    merged[str(row.get("name") or "")] = row
+                rows = list(merged.values())
+                state.email_results[:] = rows
+                state.email_results_address = email.strip()
+                state.email_found_count = sum(
+                    1
+                    for row in rows
+                    if row.get("exists") and not row.get("rateLimit")
+                )
+                state.email_not_found_count = sum(
+                    1
+                    for row in rows
+                    if row.get("exists") is False
+                    and not row.get("rateLimit")
+                    and not row.get("unavailable")
+                )
+                state.email_rate_limited_count = sum(
+                    1 for row in rows if row.get("rateLimit")
+                )
+                state.email_unavailable_count = sum(
+                    1
+                    for row in rows
+                    if row.get("unavailable") and not row.get("rateLimit")
+                )
+                if not state.email_total_modules:
+                    state.email_total_modules = len(rows)
+                state.search_progress = None
+                email_progress.is_running = False
+                state.progress_version += 1
+                module = next(iter(only_modules or []))
+                self._show_snack(f"Re-checked {module}")
+                return
+
             state.email_results[:] = all_results
             state.email_results_address = email.strip()
             state.email_found_count = len(result.found)
@@ -985,7 +1206,7 @@ class AppController:
                 if not rrow.get("exists"):
                     continue
                 media = (rrow.get("others") or {}).get("media") or {}
-                avatar = media.get("avatar")
+                avatar = media.get("avatar") or media.get("thumbnail_url")
                 if isinstance(avatar, str) and avatar.startswith("http"):
                     asyncio.create_task(schedule_avatar_download(avatar))
                     warmed += 1
@@ -1088,10 +1309,9 @@ class AppController:
             return False
 
         # Cancel any active scan if opening a different target
-        if (
-            state.is_searching
-            and state.current_username.strip().lower() != query.strip().lower()
-        ):
+        if state.is_searching:
+            # Opening a stored result replaces the live view; stop the scan
+            # so its next tick cannot overwrite the cached snapshot.
             self._kill_all_activity(f"open-cached-result[{query}]")
 
         if mode == MODE_USERNAME:
@@ -1111,6 +1331,8 @@ class AppController:
                     protection=r.get("protection", []),
                     badge=r.get("badge", ""),
                     keyword_hit=r.get("keyword_hit", False),
+                    extra=r.get("extra") or {},
+                    target=r.get("target", ""),
                 )
                 for r in snapshot.get("found", [])
             ]
@@ -1126,6 +1348,8 @@ class AppController:
                     protection=r.get("protection", []),
                     badge=r.get("badge", ""),
                     keyword_hit=r.get("keyword_hit", False),
+                    extra=r.get("extra") or {},
+                    target=r.get("target", ""),
                 )
                 for r in snapshot.get("not_found", [])
             ]
@@ -1142,6 +1366,8 @@ class AppController:
                     protection=r.get("protection", []),
                     badge=r.get("badge", ""),
                     keyword_hit=r.get("keyword_hit", False),
+                    extra=r.get("extra") or {},
+                    target=r.get("target", ""),
                 )
                 for r in snapshot.get("errors", [])
             ]
@@ -1160,14 +1386,27 @@ class AppController:
             state.current_username = query.strip()
             state.last_results_username = query.strip()
             state.last_results = {
-                r.site_name: r for r in (found_objs + notfound_objs + error_objs)
+                _result_key(r): r
+                for r in (found_objs + notfound_objs + error_objs)
             }
             state.search_mode = MODE_USERNAME
             state.search_progress = progress
             if snapshot.get("enrichments"):
                 state.enrichments.update(snapshot["enrichments"])
+                state.enrichment_version += 1
+            recursion = snapshot.get("recursion") or {}
+            state.recursive_targets = int(recursion.get("targets", 0) or 0)
+            state.recursive_new_ids = tuple(recursion.get("new_ids") or ())
+            state.recursive_found = int(recursion.get("found", 0) or 0)
+            state.recursive_errors = int(recursion.get("errors", 0) or 0)
+            state.recursive_current = ""
         else:
             all_email = snapshot.get("email_results", [])
+            state.recursive_targets = 0
+            state.recursive_new_ids = ()
+            state.recursive_found = 0
+            state.recursive_errors = 0
+            state.recursive_current = ""
             found_count = len(
                 [r for r in all_email if r.get("exists") and not r.get("rateLimit")]
             )
@@ -1176,7 +1415,16 @@ class AppController:
             state.current_username = query.strip()
             state.search_mode = MODE_EMAIL
             state.email_found_count = found_count
-            state.email_total_modules = snapshot.get("total", len(all_email) or 181)
+            state.email_not_found_count = sum(
+                1 for r in all_email if r.get("exists") is False
+            )
+            state.email_rate_limited_count = sum(
+                1 for r in all_email if r.get("rateLimit")
+            )
+            state.email_unavailable_count = sum(
+                1 for r in all_email if r.get("unavailable") and not r.get("rateLimit")
+            )
+            state.email_total_modules = snapshot.get("total") or len(all_email)
             state.search_progress = EmailSearchProgress(
                 email=query.strip(),
                 total_modules=state.email_total_modules,
@@ -1216,9 +1464,11 @@ class AppController:
             return
 
         def _schedule():
-            asyncio.ensure_future(
+            task = asyncio.ensure_future(
                 self._save_to_history(query, found, total, mode=MODE_USERNAME)
             )
+            self._background_tasks.add(task)
+            task.add_done_callback(self._background_tasks.discard)
 
         try:
             loop.call_soon_threadsafe(_schedule)
@@ -1253,6 +1503,8 @@ class AppController:
                             "protection": getattr(r, "protection", []),
                             "badge": getattr(r, "badge", ""),
                             "keyword_hit": getattr(r, "keyword_hit", False),
+                            "extra": dict(getattr(r, "extra", {}) or {}),
+                            "target": getattr(r, "target", ""),
                         }
                         for r in getattr(prog, "found", [])
                     ],
@@ -1268,6 +1520,8 @@ class AppController:
                             "protection": getattr(r, "protection", []),
                             "badge": getattr(r, "badge", ""),
                             "keyword_hit": getattr(r, "keyword_hit", False),
+                            "extra": dict(getattr(r, "extra", {}) or {}),
+                            "target": getattr(r, "target", ""),
                         }
                         for r in getattr(prog, "not_found", [])
                     ],
@@ -1284,10 +1538,18 @@ class AppController:
                             "protection": getattr(r, "protection", []),
                             "badge": getattr(r, "badge", ""),
                             "keyword_hit": getattr(r, "keyword_hit", False),
+                            "extra": dict(getattr(r, "extra", {}) or {}),
+                            "target": getattr(r, "target", ""),
                         }
                         for r in getattr(prog, "errors", [])
                     ],
                     "enrichments": dict(state.enrichments or {}),
+                    "recursion": {
+                        "targets": int(state.recursive_targets or 0),
+                        "new_ids": list(state.recursive_new_ids or ()),
+                        "found": int(state.recursive_found or 0),
+                        "errors": int(state.recursive_errors or 0),
+                    },
                     "timestamp": time.strftime("%Y-%m-%d %H:%M"),
                 }
             else:
@@ -1319,49 +1581,160 @@ class AppController:
                 "total": total,
                 "timestamp": time.strftime("%Y-%m-%d %H:%M"),
             }
-            raw = await self.storage.get(STORAGE_HISTORY)
-            entries = json.loads(raw) if raw else []
-            # Upsert: a username scan saves when its PRIMARY pass completes
-            # (so Recent appears immediately) and again after the recursive
-            # tail with final counts — same query+mode replaces, no dupes.
-            if (
-                entries
-                and entries[-1].get("query") == entry["query"]
-                and entries[-1].get("mode") == entry["mode"]
-            ):
-                entries[-1] = entry
-            else:
-                entries.append(entry)
-            entries = entries[-50:]
-            await self.storage.set(STORAGE_HISTORY, json.dumps(entries))
-            # Observable mirror is newest-first (display order); the
-            # stored list stays oldest-first. Loaders must reverse.
-            if (
-                state.history
-                and state.history[0].get("query") == entry["query"]
-                and state.history[0].get("mode") == entry["mode"]
-            ):
-                state.history[0] = entry
-            else:
-                state.history.insert(0, entry)
-            if len(state.history) > 50:
-                state.history[:] = state.history[:50]
+            async with self._history_lock:
+                raw = await self.storage.get(STORAGE_HISTORY)
+                entries = json.loads(raw) if raw else []
+                # Upsert: a username scan saves when its PRIMARY pass
+                # completes (so Recent appears immediately) and again after
+                # the recursive tail with final counts — same query+mode
+                # replaces, no dupes.
+                if (
+                    entries
+                    and entries[-1].get("query") == entry["query"]
+                    and entries[-1].get("mode") == entry["mode"]
+                ):
+                    entries[-1] = entry
+                else:
+                    entries.append(entry)
+                await self.storage.set(STORAGE_HISTORY, json.dumps(entries))
+                # Observable mirror is newest-first (display order); the
+                # stored list stays oldest-first. Loaders must reverse.
+                if (
+                    state.history
+                    and state.history[0].get("query") == entry["query"]
+                    and state.history[0].get("mode") == entry["mode"]
+                ):
+                    state.history[0] = entry
+                else:
+                    state.history.insert(0, entry)
         except Exception as e:
             logger.warning("Failed to save history: %s", e)
 
     # --- Updates & Announcements --------------------------------------
 
-    async def run_db_health(self) -> dict:
-        """Sampled DB-health check (P3-6): probe, persist flags, refresh.
+    async def update_database(self) -> dict:
+        """Download and verify Maigret's latest site database."""
+        if not self.sherlock_service:
+            return {"error": "engine unavailable"}
+        result = await self.sherlock_service.update_database()
+        if result.get("error"):
+            self._show_snack(
+                f"Database update failed: {result['error']}", duration=10000
+            )
+            return result
+        if self._controller_methods and self._controller_methods.refresh_sites:
+            await self._controller_methods.refresh_sites()
+        self._show_snack(
+            f"Site database updated — {result.get('sites_total', 0):,} sites loadable",
+            duration=8000,
+        )
+        return result
+
+    async def database_stats(self) -> str:
+        """Maigret's database statistics (Markdown)."""
+        if not self.sherlock_service:
+            return ""
+        return await self.sherlock_service.database_stats()
+
+    async def fetch_ai_models(self) -> list[str]:
+        """Refresh the model catalog from the Kiri Router.
+
+        Every real model the router offers is kept (all tiers). The fastest
+        high/medium model becomes the default only when no valid pick is
+        stored; an existing in-catalog choice is never overwritten.
+        """
+        from services import router
+        from services.ai_catalog import fetch_model_rows
+
+        base_url = await router.router_base()
+        if not base_url:
+            state.ai_models = []
+            state.ai_model_rows = []
+            state.ai_router_url = ""
+            state.ai_catalog_revision += 1
+            logger.info("AI catalog: router unavailable")
+            return []
+        try:
+            rows = await fetch_model_rows("any", base_url)
+        except Exception as exc:
+            logger.warning("AI model catalog failed: %s", exc)
+            self._show_snack(f"Could not list router models: {exc}")
+            return []
+        ids = [row["id"] for row in rows]
+        state.ai_models = ids
+        state.ai_model_rows = rows
+        state.ai_router_url = base_url
+        state.ai_catalog_revision += 1
+        if ids and state.ai_model not in ids:
+            state.ai_model = ids[0]
+            if self.storage:
+                try:
+                    await self.storage.set(STORAGE_AI_MODEL, state.ai_model)
+                except Exception as exc:
+                    logger.warning("Could not persist the AI model: %s", exc)
+        logger.info(
+            "AI catalog: %d model(s) available (selected %s)",
+            len(ids),
+            state.ai_model or "none",
+        )
+        return ids
+
+    async def _supervise_ai_router(self) -> None:
+        """Keep the Kiri Router running for the whole app session.
+
+        Colab/DDGS contract: attach to a router that is already up, otherwise
+        embed the live engine; then poll `/health` on the foreground cadence
+        and recover automatically after a stop or crash. Failures never kill
+        the loop.
+        """
+        from services import router
+
+        fetched_port: int | None = None
+        last_catalog = 0.0
+        while True:
+            try:
+                status, port = await router.probe_router()
+                router.publish_status(status, port)
+                if status != "ready" and not router.in_cooldown():
+                    port = await router.ensure_router(verify=True)
+                if port is not None:
+                    state.ai_router_url = router.current_url()
+                    now = time.monotonic()
+                    if (
+                        port != fetched_port
+                        or not state.ai_models
+                        or now - last_catalog >= KIRI_CATALOG_REFRESH_S
+                    ):
+                        await self.fetch_ai_models()
+                        fetched_port = port
+                        last_catalog = now
+                else:
+                    fetched_port = None
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("AI router supervision failed: %s", exc)
+            await asyncio.sleep(30.0 if self._ai_router_background else 3.0)
+
+    async def run_db_health(self, sample_size: int | None = 25) -> dict:
+        """Database-health check: probe N sites (None = all), persist, refresh.
 
         Flags replace (not accumulate): a fully healthy run clears the
         exclusion list. Results are shown, never silent.
         """
         if not self.sherlock_service:
             return {"error": "engine unavailable"}
-        summary = await self.sherlock_service.run_db_health(sample_size=25)
+        summary = await self.sherlock_service.run_db_health(sample_size=sample_size)
         if summary.get("error"):
             self._show_snack(f"DB health failed: {summary['error']}", duration=10000)
+            return summary
+        if not getattr(state, "auto_disable_unhealthy", True):
+            # User asked to keep flagged sites in future scans.
+            self._show_snack(
+                f"DB health: {summary.get('ok', 0)}/{summary.get('sample', 0)} OK "
+                "(auto-exclude is off)",
+                duration=8000,
+            )
             return summary
         state.unhealthy_sites = list(summary.get("unhealthy") or [])
         if self.storage:
@@ -1373,7 +1746,7 @@ class AppController:
                 logger.warning("Failed to persist DB health flags: %s", exc)
         if self._controller_methods and self._controller_methods.refresh_sites:
             await self._controller_methods.refresh_sites()
-        label = f"DB health: {summary['ok']}/{summary['sample']} OK"
+        label = f"DB health: {summary.get('ok', 0)}/{summary.get('sample', 0)} OK"
         if summary.get("flagged"):
             label += f" · {summary['flagged']} flagged (excluded from scans)"
         self._show_snack(label, duration=8000)
@@ -1412,7 +1785,7 @@ class AppController:
 
     def on_error(self, e) -> None:
         """Page-level error handler. Best-effort snackbar."""
-        logger.error("Page error: %s", e.data)
+        logger.error("Page error: %s", getattr(e, "data", e))
         self._show_snack(ERR_GENERIC)
 
     # --- Connectivity -------------------------------------------------
@@ -1446,7 +1819,11 @@ class AppController:
     async def _on_lifecycle_change(self, e: ft.AppLifecycleStateChangeEvent) -> None:
         """Re-probe on resume — the OS can drop the connection while we're
         backgrounded and the connectivity listener may not fire for it."""
-        if e.state not in (ft.AppLifecycleState.RESUME, ft.AppLifecycleState.SHOW):
+        self._ai_router_background = e.state not in (
+            ft.AppLifecycleState.RESUME,
+            ft.AppLifecycleState.SHOW,
+        )
+        if self._ai_router_background:
             return
         if not self.connectivity:
             return
@@ -1458,6 +1835,11 @@ class AppController:
 
 
 async def main(page: ft.Page) -> None:
+    import atexit
+
+    from services import router as ai_router
+
+    atexit.register(ai_router.shutdown)
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
@@ -1486,6 +1868,12 @@ async def main(page: ft.Page) -> None:
         with contextlib.suppress(Exception):
             if controller.ad_service:
                 await controller.ad_service.close()
+        # Stop only a router this process embedded; a user-started router
+        # keeps running (Colab/DDGS ownership rule).
+        from services import router
+
+        with contextlib.suppress(Exception):
+            router.shutdown()
         # Pooled httpx client — logs its own failures at WARNING
         # (no suppression inside close_client).
         from services.http_client import close_client
@@ -1496,4 +1884,9 @@ async def main(page: ft.Page) -> None:
 
 
 if __name__ == "__main__":
-    ft.run(main, assets_dir="src/assets")
+    # Absolute path: `flet run` resolves a relative assets_dir against the
+    # app path (`src`), which produced the bogus `src/src/assets` warning.
+    from pathlib import Path
+
+    _assets = Path(__file__).resolve().parent / "assets"
+    ft.run(main, assets_dir=str(_assets) if _assets.is_dir() else None)

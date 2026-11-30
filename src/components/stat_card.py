@@ -9,9 +9,16 @@ from flet import Control
 from core import tokens
 
 
-def StatCard(label: str, value: str, color) -> Control:
+def StatCard(
+    label: str,
+    value: str,
+    color,
+    *,
+    on_click=None,
+    selected: bool = False,
+) -> Control:
     val_str = str(value)
-    # Scale font so 3- and 4-digit numbers (e.g. 509, 5203) fit without wrapping on small phones
+    # Scale font so 3- and 4-digit numbers (e.g. 509, 10335) fit without wrapping on small phones
     num_size = (
         15
         if len(val_str) >= 5
@@ -53,5 +60,15 @@ def StatCard(label: str, value: str, color) -> Control:
             bottom=tokens.SPACE_SM,
         ),
         border_radius=tokens.RADIUS_MD,
-        bgcolor=ft.Colors.with_opacity(tokens.OPACITY_SUBTLE, color),
+        bgcolor=ft.Colors.with_opacity(
+            0.14 if selected else tokens.OPACITY_SUBTLE, color
+        ),
+        border=(
+            ft.Border.all(1.2, color)
+            if selected
+            else ft.Border.all(1, ft.Colors.TRANSPARENT)
+        ),
+        ink=on_click is not None,
+        on_click=(lambda _e: on_click()) if on_click is not None else None,
+        tooltip=None if on_click is None else f"Show {label.lower()}",
     )

@@ -238,6 +238,68 @@ class AppStyles:
 
 class AppTheme:
     @staticmethod
+    def _input_theme() -> ft.InputDecorationTheme:
+        """One decoration for every TextField/Dropdown (Flet 1.1 theme API)."""
+        return ft.InputDecorationTheme(
+            border={
+                ft.ControlState.DEFAULT: ft.OutlineInputBorder(
+                    border_radius=12,
+                    side=ft.BorderSide(
+                        1, ft.Colors.with_opacity(0.18, ft.Colors.ON_SURFACE)
+                    ),
+                ),
+                ft.ControlState.FOCUSED: ft.OutlineInputBorder(
+                    border_radius=12,
+                    side=ft.BorderSide(1, AppColors.PRIMARY),
+                ),
+                ft.ControlState.ERROR: ft.OutlineInputBorder(
+                    border_radius=12,
+                    side=ft.BorderSide(1, AppColors.ERROR),
+                ),
+            },
+            content_padding=ft.Padding(12, 12, 12, 12),
+            hint_style=ft.TextStyle(
+                size=12, color=ft.Colors.with_opacity(0.6, ft.Colors.ON_SURFACE)
+            ),
+            label_style=ft.TextStyle(
+                size=12, color=ft.Colors.with_opacity(0.8, ft.Colors.ON_SURFACE)
+            ),
+        )
+
+    @staticmethod
+    def _markdown_theme() -> ft.MarkdownStyleSheet:
+        """Release notes / dossiers inherit the brand typography."""
+        return ft.MarkdownStyleSheet(
+            p_text_style=ft.TextStyle(
+                font_family="Outfit", size=13, color=ft.Colors.ON_SURFACE
+            ),
+            a_text_style=ft.TextStyle(
+                font_family="Outfit", size=13, color=AppColors.PRIMARY
+            ),
+            h1_text_style=ft.TextStyle(
+                font_family="Outfit", size=20, weight=ft.FontWeight.BOLD
+            ),
+            h2_text_style=ft.TextStyle(
+                font_family="Outfit", size=17, weight=ft.FontWeight.BOLD
+            ),
+            h3_text_style=ft.TextStyle(
+                font_family="Outfit", size=15, weight=ft.FontWeight.W_600
+            ),
+            code_text_style=ft.TextStyle(
+                font_family="Courier New",
+                size=12,
+                color=AppColors.TERMINAL_GREEN,
+                bgcolor=AppColors.TERMINAL_BG,
+            ),
+            blockquote_text_style=ft.TextStyle(
+                font_family="Outfit",
+                size=13,
+                italic=True,
+                color=ft.Colors.with_opacity(0.8, ft.Colors.ON_SURFACE),
+            ),
+        )
+
+    @staticmethod
     def get_light_theme() -> ft.Theme:
         return ft.Theme(
             color_scheme=ft.ColorScheme(
@@ -282,6 +344,11 @@ class AppTheme:
                 show_checkmark=True,
                 shape=ft.RoundedRectangleBorder(radius=20),
             ),
+            input_decoration_theme=AppTheme._input_theme(),
+            text_field_theme=ft.TextFieldTheme(
+                text_style=ft.TextStyle(font_family="Outfit", size=14)
+            ),
+            markdown_theme=AppTheme._markdown_theme(),
             page_transitions=ft.PageTransitionsTheme(
                 android=ft.PageTransitionTheme.CUPERTINO,
                 ios=ft.PageTransitionTheme.CUPERTINO,
@@ -333,6 +400,11 @@ class AppTheme:
                 show_checkmark=True,
                 shape=ft.RoundedRectangleBorder(radius=20),
             ),
+            input_decoration_theme=AppTheme._input_theme(),
+            text_field_theme=ft.TextFieldTheme(
+                text_style=ft.TextStyle(font_family="Outfit", size=14)
+            ),
+            markdown_theme=AppTheme._markdown_theme(),
             page_transitions=ft.PageTransitionsTheme(
                 android=ft.PageTransitionTheme.CUPERTINO,
                 ios=ft.PageTransitionTheme.CUPERTINO,

@@ -7,13 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       build_version:
-        description: "Build version"
-        required: true
-        default: "2.2.0"
+        description: "Build version (blank = read pyproject.toml)"
+        required: false
+        default: ""
       build_number:
-        description: "Build number"
-        required: true
-        default: "12"
+        description: "Build number (blank = read pyproject.toml)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -22,13 +22,43 @@ env:
   PYTHONUTF8: "1"
   FLET_CLI_NO_RICH_OUTPUT: "1"
   UV_PYTHON: "3.14"
-  BUILD_VERSION: ${{ inputs.build_version || '2.2.0' }}
-  BUILD_NUMBER: ${{ inputs.build_number || '12' }}
 
 jobs:
+  # ─── Resolve version ONCE (tag > dispatch input > pyproject) ───
+  # No hardcoded fallbacks: the artifact, APP_VERSION and the tag can never
+  # disagree after a bump.
+  resolve-version:
+    runs-on: ubuntu-latest
+    outputs:
+      BUILD_VERSION: ${{ steps.resolve.outputs.BUILD_VERSION }}
+      BUILD_NUMBER: ${{ steps.resolve.outputs.BUILD_NUMBER }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Resolve BUILD_VERSION / BUILD_NUMBER
+        id: resolve
+        run: |
+          V="${{ inputs.build_version }}"
+          if [ -z "$V" ] && [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            V="${GITHUB_REF_NAME#v}"
+          fi
+          if [ -z "$V" ]; then
+            V=$(python -c "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+          fi
+          B="${{ inputs.build_number }}"
+          if [ -z "$B" ]; then
+            B=$(python -c "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['tool']['flet']['build_number'])")
+          fi
+          echo "BUILD_VERSION=$V" >> "$GITHUB_OUTPUT"
+          echo "BUILD_NUMBER=$B" >> "$GITHUB_OUTPUT"
+          echo "Resolved $V (build $B)"
+
   # ─── 0. Quality Gate: lint + tests + version consistency ───
   quality:
+    needs: [resolve-version]
     runs-on: ubuntu-latest
+    env:
+      BUILD_VERSION: ${{ needs.resolve-version.outputs.BUILD_VERSION }}
+      BUILD_NUMBER: ${{ needs.resolve-version.outputs.BUILD_NUMBER }}
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.0.1
@@ -95,52 +125,79 @@ jobs:
               print("\n".join(f"  - {e}" for e in errs), file=sys.stderr)
               sys.exit(1)
           PY
+      - name: AdMob release-ID guard
+        run: |
+          # A Google TEST unit in a release serves test ads, pays nothing and
+          # would break the Play listing. Production IDs must stay in place.
+          if grep -q "3940256099942544" pyproject.toml src/core/constants.py; then
+            echo "::error::Google TEST AdMob IDs are in place. Use the production units before tagging a release."
+            exit 1
+          fi
+          # The test interstitial constant is inert unless the switch is on.
+          if grep -q "USE_TEST_IDS = True" src/services/ad_service.py; then
+            echo "::error::AdService USE_TEST_IDS is enabled. Turn it off before tagging a release."
+            exit 1
+          fi
       - name: Lint (ruff)
         run: uv run ruff check . --statistics
       - name: Tests (offline only — live-network tests are marked 'live')
         run: uv run pytest -m "not live"
 
-  # ─── 1. Create Release Tag & Placeholder ───────────────
+  # ─── 1. Create the pre-release, notes from core/changelog.py ───
   prepare-release:
-    needs: [quality]
+    needs: [quality, resolve-version]
     runs-on: ubuntu-latest
     outputs:
       TAG_NAME: ${{ steps.tag_info.outputs.TAG_NAME }}
       RELEASE_NAME: ${{ steps.tag_info.outputs.RELEASE_NAME }}
-      IS_PRERELEASE: ${{ steps.tag_info.outputs.IS_PRERELEASE }}
     steps:
       - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.0.1
+        with:
+          python-version: '3.14'
       - name: Generate Release Tag & Name
         id: tag_info
         run: |
+          # Owner policy: notes are generated from the in-app changelog, but
+          # nothing ships as "Latest" — the owner promotes after the Play
+          # Store upload.
           if [[ "${{ github.ref }}" == refs/tags/* ]]; then
             echo "TAG_NAME=${{ github.ref_name }}" >> $GITHUB_OUTPUT
-            echo "RELEASE_NAME=Sherlock ${{ github.ref_name }}" >> $GITHUB_OUTPUT
-            echo "IS_PRERELEASE=false" >> $GITHUB_OUTPUT
+            echo "RELEASE_NAME=Sherlock ${{ github.ref_name }} (pre-release, pending approval)" >> $GITHUB_OUTPUT
           else
             SHORT_SHA=$(echo "${{ github.sha }}" | cut -c1-7)
             echo "TAG_NAME=build-${SHORT_SHA}" >> $GITHUB_OUTPUT
             echo "RELEASE_NAME=Automated Build (${SHORT_SHA})" >> $GITHUB_OUTPUT
-            echo "IS_PRERELEASE=true" >> $GITHUB_OUTPUT
           fi
-      - name: Create GitHub Release Placeholder
+      - name: Generate release notes from changelog
+        if: github.event_name != 'pull_request'
+        run: |
+          uv sync --frozen
+          uv run --frozen python scripts/generate_release_notes.py \
+            --version "${{ needs.resolve-version.outputs.BUILD_VERSION }}" \
+            --build "${{ needs.resolve-version.outputs.BUILD_NUMBER }}" \
+            --output release_notes.md
+          cat release_notes.md
+      - name: Create GitHub Release (pre-release, real changelog)
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.tag_info.outputs.TAG_NAME }}
           name: ${{ steps.tag_info.outputs.RELEASE_NAME }}
-          prerelease: ${{ steps.tag_info.outputs.IS_PRERELEASE }}
-          make_latest: true
-          body: |
-            Automated multi-platform build generated from commit `${{ github.sha }}`.
-
-            *This is a pre-release placeholder. Feel free to edit this title and description with your release notes right from the GitHub Releases UI.*
+          prerelease: true
+          make_latest: false
+          # Notes come from src/core/changelog.py — the same entry the app's
+          # What's New shows. Never a generic placeholder.
+          body_path: release_notes.md
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   # ─── Android APK (split per ABI) ───────────────────────
   build-apk-split:
-    needs: [prepare-release]
+    needs: [prepare-release, resolve-version]
+    env:
+      BUILD_VERSION: ${{ needs.resolve-version.outputs.BUILD_VERSION }}
+      BUILD_NUMBER: ${{ needs.resolve-version.outputs.BUILD_NUMBER }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -187,7 +244,10 @@ jobs:
 
   # ─── Android AAB (Play Store) ──────────────────────────
   build-aab:
-    needs: [prepare-release]
+    needs: [prepare-release, resolve-version]
+    env:
+      BUILD_VERSION: ${{ needs.resolve-version.outputs.BUILD_VERSION }}
+      BUILD_NUMBER: ${{ needs.resolve-version.outputs.BUILD_NUMBER }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -224,7 +284,10 @@ jobs:
 
   # ─── Windows (Automated .exe Setup Installer) ──────────────
   build-windows:
-    needs: [prepare-release]
+    needs: [prepare-release, resolve-version]
+    env:
+      BUILD_VERSION: ${{ needs.resolve-version.outputs.BUILD_VERSION }}
+      BUILD_NUMBER: ${{ needs.resolve-version.outputs.BUILD_NUMBER }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -294,7 +357,10 @@ jobs:
 
   # ─── Linux (.deb, .rpm & Universal .tar.gz) ────────────────
   build-linux:
-    needs: [prepare-release]
+    needs: [prepare-release, resolve-version]
+    env:
+      BUILD_VERSION: ${{ needs.resolve-version.outputs.BUILD_VERSION }}
+      BUILD_NUMBER: ${{ needs.resolve-version.outputs.BUILD_NUMBER }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -332,7 +398,7 @@ jobs:
           Version=1.0
           Name=Sherlock
           GenericName=OSINT Username Search
-          Comment=Hunt down social media profiles by username across 5,200+ networks
+          Comment=Hunt down social media profiles by username across thousands of networks
           Exec=/usr/bin/sherlock
           Icon=sherlock
           Terminal=false
@@ -351,11 +417,11 @@ jobs:
             <metadata_license>MIT</metadata_license>
             <project_license>MIT</project_license>
             <name>Sherlock</name>
-            <summary>Hunt down social media accounts by username across 5,200+ networks</summary>
+            <summary>Hunt down social media accounts by username across thousands of networks</summary>
             <description>
               <p>Sherlock hunts down social media profiles across the internet, providing:</p>
               <ul>
-                <li>Simultaneous username scans across 5,200+ international, regional and specialized networks</li>
+                <li>Simultaneous username scans across thousands of international, regional and specialized networks</li>
                 <li>Fast offline-first local database with Popular Only and custom target scopes</li>
                 <li>Live real-time result ticking, filtering and tap-to-open profile links</li>
                 <li>Gold PDF, XMind mind-map, CSV, JSON and plain-text report exports saved locally</li>
@@ -370,7 +436,7 @@ jobs:
           # Build rich .deb using fpm
           fpm -s dir -t deb -n sherlock -v ${{ env.BUILD_VERSION }} --iteration ${{ env.BUILD_NUMBER }} \
               --architecture amd64 \
-              --description "Hunt down social media accounts by username across 5,200+ networks on your desktop and phone." \
+              --description "Hunt down social media accounts by username across thousands of networks on your desktop and phone." \
               --maintainer "Kiri <support@kiri.ng>" \
               --url "https://kiri.ng" \
               --category "utils" \
@@ -380,7 +446,7 @@ jobs:
           # Build rich .rpm using fpm
           fpm -s dir -t rpm -n sherlock -v ${{ env.BUILD_VERSION }} --iteration ${{ env.BUILD_NUMBER }} \
               --architecture x86_64 \
-              --description "Hunt down social media accounts by username across 5,200+ networks on your desktop and phone." \
+              --description "Hunt down social media accounts by username across thousands of networks on your desktop and phone." \
               --maintainer "Kiri <support@kiri.ng>" \
               --url "https://kiri.ng" \
               --category "Utility" \

@@ -23,7 +23,7 @@ from components.profile_detail_dialog import show_profile_detail_dialog
 from components.result_card import ResultCard
 from components.stat_card import StatCard
 from core import tokens
-from core.constants import ERR_OPEN_URL, MODE_EMAIL
+from core.constants import MODE_EMAIL
 from core.theme import AppColors
 from hooks.use_debounce import use_debounce
 from state.app_state import AppStateCtx
@@ -64,7 +64,7 @@ def _resolve_username_view_data(state) -> _UsernameViewData:
         not_found = list(progress.not_found)
         errors = list(progress.errors)
         engine_total = progress.total_sites or 0
-        total = engine_total or state.sites_total or 3300
+        total = engine_total or state.sites_total
         checked = progress.checked_sites
         is_cancelled = bool(getattr(progress, "is_cancelled", False))
         is_running = bool(getattr(progress, "is_running", False))
@@ -85,7 +85,7 @@ def _resolve_username_view_data(state) -> _UsernameViewData:
             if getattr(r, "status", "") not in ("Claimed", "Available", "Illegal")
         ]
         engine_total = 0
-        total = state.sites_total or len(last) or 3300
+        total = state.sites_total or len(last)
         checked = len(last)
         is_cancelled = False
         is_running = False
@@ -111,13 +111,16 @@ def _build_result_list(
     empty_msg: str,
     build_card,
     debounced_filter: str = "",
+    on_refresh=None,
+    *,
+    visible_limit: int = 150,
+    on_load_more=None,
 ) -> Control:
-    """Shared list builder with virtualization for large result sets.
+    """Shared list builder that renders a first chunk and grows on scroll.
 
-    Always renders the FULL result set — no capping, no "+N more" footers.
-    Performance is handled by ListView virtualization (build_controls_on_demand,
-    only visible cards are materialized) and the worker-thread engine isolation;
-    hiding a user's results was never an acceptable trade-off.
+    Not-found lists can contain thousands of rows. Building every card before
+    the first frame froze the screen; the full set stays in memory and remains
+    reachable, but only `visible_limit` cards are materialized per chunk.
     """
     if not items:
         from components.empty_state import EmptyState
@@ -129,13 +132,46 @@ def _build_result_list(
             else empty_msg,
             icon=ft.Icons.SEARCH_OFF_ROUNDED,
         )
-    # ListView with build_controls_on_demand: cards materialize lazily as the
-    # user scrolls, so even 5,200 entries stay smooth.
-    return ft.ListView(
-        controls=[build_card(r) for r in items],
+
+    visible = list(items)[:visible_limit]
+    shown = len(visible)
+    total = len(items)
+    footer = ft.Container(
+        content=ft.Text(
+            (
+                f"All {total:,} results shown"
+                if shown >= total
+                else f"Showing {shown:,} of {total:,} results"
+            ),
+            size=tokens.FONT_XS,
+            color=ft.Colors.with_opacity(tokens.OPACITY_DIM, ft.Colors.ON_SURFACE),
+            text_align=ft.TextAlign.CENTER,
+        ),
+        padding=ft.Padding(0, tokens.SPACE_MD, 0, tokens.SPACE_XXL),
+        alignment=ft.Alignment.CENTER,
+    )
+
+    def _on_scroll(e):
+        if on_load_more is None or shown >= total:
+            return
+        if e.pixels >= max(0.0, e.max_scroll_extent - 500):
+            on_load_more()
+
+    listing = ft.ListView(
+        controls=[build_card(r) for r in visible] + [footer],
         spacing=0,
         expand=True,
         build_controls_on_demand=True,
+        on_scroll=_on_scroll,
+        scroll_interval=150,
+    )
+    if on_refresh is None:
+        return listing
+    return ft.RefreshIndicator(
+        content=listing,
+        on_refresh=on_refresh,
+        color=AppColors.PRIMARY,
+        expand=True,
     )
 
 
@@ -168,22 +204,36 @@ def ResultsScreen() -> Control:
     filter_query, set_filter_query = ft.use_state("")
     debounced_filter = use_debounce(filter_query, 250)
     tab_index, set_tab_index = ft.use_state(0)
+    # A mode switch can leave a tab index from the other mode's tab count.
+    tab_index = min(tab_index, 3 if is_email_mode else 2)
+    # Chunked rendering: the first 150 cards, then 200 more per scroll.
+    visible_count, set_visible_count = ft.use_state(150)
+    ft.use_effect(
+        lambda: set_visible_count(150),
+        [
+            tab_index,
+            debounced_filter,
+            is_email_mode,
+            state.scan_generation,
+        ],
+    )
 
-    def _open_url(url: str):
-        async def _launch():
-            from flet import context
+    def _load_more(total: int) -> None:
+        if visible_count < total:
+            set_visible_count(min(total, visible_count + 200))
 
-            from core.notify import show_snack
-
-            try:
-                await ft.UrlLauncher().launch_url(url)
-            except Exception as exc:
-                logger.warning("Failed to launch URL %s: %s", url, exc)
-                page = context.page
-                if page:
-                    show_snack(page, ERR_OPEN_URL, bgcolor=AppColors.ERROR)
-
-        asyncio.create_task(_launch())
+    async def _refresh_results(_e=None):
+        """Pull-to-refresh: re-run the query currently on screen."""
+        if state.is_searching:
+            return
+        if is_email_mode:
+            target = state.email_results_address or state.current_username
+            if target:
+                await controller.start_email_search(target)
+        else:
+            target = state.last_results_username or state.current_username
+            if target:
+                await controller.start_search(target)
 
     def _show_username_details(r):
         from flet import context
@@ -191,8 +241,10 @@ def ResultsScreen() -> Control:
         page = context.page
         if not page:
             return
+        from core.platform_services import haptic
+
         with contextlib.suppress(Exception):
-            asyncio.create_task(ft.HapticFeedback().light_impact())
+            asyncio.create_task(haptic().light_impact())
         with contextlib.suppress(Exception):
             page.pop_dialog()
         enrich = (
@@ -210,6 +262,15 @@ def ResultsScreen() -> Control:
             url_main=r.url_main,
             query_time=r.query_time,
             enrichment=enrich,
+            extra=getattr(r, "extra", None),
+            ids_data=getattr(r, "ids_data", None),
+            tags=getattr(r, "tags", None),
+            protection=getattr(r, "protection", None),
+            error_type=getattr(r, "error_type", None),
+            error_hint=getattr(r, "error_hint", "") or "",
+            context=getattr(r, "context", None),
+            keyword_hit=bool(getattr(r, "keyword_hit", False)),
+            http_status=getattr(r, "http_status", None),
         )
 
     def _show_email_details(r):
@@ -218,17 +279,35 @@ def ResultsScreen() -> Control:
         page = context.page
         if not page:
             return
+        from core.platform_services import haptic
+
         with contextlib.suppress(Exception):
-            asyncio.create_task(ft.HapticFeedback().light_impact())
+            asyncio.create_task(haptic().light_impact())
         with contextlib.suppress(Exception):
             page.pop_dialog()
         domain_url = f"https://{r.get('domain', '')}" if r.get("domain") else None
+
+        def _recheck():
+            target = state.email_results_address or state.current_username
+            module = str(r.get("name") or "")
+            if target and module:
+                asyncio.create_task(
+                    controller.start_email_search(
+                        target, only_modules={module}
+                    )
+                )
+                controller.show_results()
+
         show_profile_detail_dialog(
             page=page,
             site_name=r.get("name", "unknown"),
             status="Claimed"
             if r.get("exists")
-            else ("Error" if r.get("rateLimit") else "Available"),
+            else (
+                "Error"
+                if r.get("rateLimit")
+                else ("Unavailable" if r.get("unavailable") else "Available")
+            ),
             mode="email",
             target_query=state.email_results_address
             or (active_progress.email if hasattr(active_progress, "email") else None),
@@ -240,6 +319,7 @@ def ResultsScreen() -> Control:
             method=r.get("method", ""),
             rate_limit=r.get("rateLimit", False),
             frequent_rate_limit=r.get("frequent_rate_limit", False),
+            on_recheck=_recheck,
         )
 
     def _filter_by_name(items, key_fn):
@@ -271,7 +351,7 @@ def ResultsScreen() -> Control:
             raw_rate_limited = [_to_dict(r) for r in active_progress.rate_limited]
             raw_unavailable = [_to_dict(r) for r in active_progress.unavailable]
             engine_total = active_progress.total_modules or 0
-            total = engine_total or state.email_total_modules or 121
+            total = engine_total or state.email_total_modules
             checked = active_progress.checked_modules
         else:
             all_email = list(state.email_results) if state.email_results else []
@@ -290,7 +370,7 @@ def ResultsScreen() -> Control:
             ]
             raw_unavailable = [r for r in all_email if r.get("unavailable")]
             engine_total = 0
-            total = state.email_total_modules or len(all_email) or 121
+            total = state.email_total_modules or len(all_email)
             checked = total if all_email else 0
 
         def _make_email_card(r):
@@ -307,7 +387,6 @@ def ResultsScreen() -> Control:
                 status=status,
                 url_user=None,
                 url_main=f"https://{r.get('domain', '')}" if r.get("domain") else None,
-                on_open=lambda url: _open_url(url),
                 on_tap=lambda item=r: _show_email_details(item),
                 email_recovery=r.get("emailrecovery"),
                 phone_number=r.get("phoneNumber"),
@@ -338,11 +417,13 @@ def ResultsScreen() -> Control:
             raw_unavailable, lambda r: f"{r.get('name', '')} {r.get('domain', '')}"
         )
 
-        # Predictable alphabetical ordering (A-Z by platform name) across all tabs
-        email_found_filtered.sort(key=lambda r: (r.get("name") or "").lower())
-        email_not_found_filtered.sort(key=lambda r: (r.get("name") or "").lower())
-        email_rate_limited_filtered.sort(key=lambda r: (r.get("name") or "").lower())
-        email_unavailable_filtered.sort(key=lambda r: (r.get("name") or "").lower())
+        # A-Z by platform name when the user keeps sorting on; otherwise
+        # Maigret's own arrival order is preserved.
+        if state.sort_results_az:
+            email_found_filtered.sort(key=lambda r: (r.get("name") or "").lower())
+            email_not_found_filtered.sort(key=lambda r: (r.get("name") or "").lower())
+            email_rate_limited_filtered.sort(key=lambda r: (r.get("name") or "").lower())
+            email_unavailable_filtered.sort(key=lambda r: (r.get("name") or "").lower())
 
         # P1-1: active-tab card list memoized on membership — progress
         # ticks between membership changes skip the O(N) card-tree rebuild.
@@ -370,21 +451,28 @@ def ResultsScreen() -> Control:
                 "Every platform check is currently supported.",
             ),
         ]
+        email_spec = email_specs[min(tab_index, len(email_specs) - 1)]
         email_slot = ft.use_memo(
             lambda: _build_result_list(
-                email_specs[min(tab_index, len(email_specs) - 1)][0],
-                email_specs[min(tab_index, len(email_specs) - 1)][1],
-                email_specs[min(tab_index, len(email_specs) - 1)][2],
+                email_spec[0],
+                email_spec[1],
+                email_spec[2],
                 _make_email_card,
                 debounced_filter,
+                on_refresh=_refresh_results,
+                visible_limit=visible_count,
+                on_load_more=lambda: _load_more(len(email_spec[0])),
             ),
             [
                 tab_index,
                 debounced_filter,
+                visible_count,
                 len(raw_found),
                 len(raw_not_found),
                 len(raw_rate_limited),
                 len(raw_unavailable),
+                state.enrichment_version,
+                state.sort_results_az,
             ],
         )
         tabs = ft.Tabs(
@@ -436,14 +524,34 @@ def ResultsScreen() -> Control:
         )
         stats_row = ft.Row(
             controls=[
-                StatCard("Found", str(len(raw_found)), AppColors.SUCCESS),
+                StatCard(
+                    "Found",
+                    str(len(raw_found)),
+                    AppColors.SUCCESS,
+                    on_click=lambda: set_tab_index(0),
+                    selected=tab_index == 0,
+                ),
                 StatCard(
                     "Not Found",
                     str(len(raw_not_found)),
                     ft.Colors.with_opacity(tokens.OPACITY_DIM, ft.Colors.ON_SURFACE),
+                    on_click=lambda: set_tab_index(1),
+                    selected=tab_index == 1,
                 ),
-                StatCard("Rate Ltd", str(len(raw_rate_limited)), AppColors.WARNING),
-                StatCard("Unavail", str(len(raw_unavailable)), AppColors.ERROR),
+                StatCard(
+                    "Rate Ltd",
+                    str(len(raw_rate_limited)),
+                    AppColors.WARNING,
+                    on_click=lambda: set_tab_index(2),
+                    selected=tab_index == 2,
+                ),
+                StatCard(
+                    "Unavail",
+                    str(len(raw_unavailable)),
+                    AppColors.ERROR,
+                    on_click=lambda: set_tab_index(3),
+                    selected=tab_index == 3,
+                ),
             ],
             spacing=tokens.SPACE_SM,
             alignment=ft.MainAxisAlignment.SPACE_EVENLY,
@@ -469,7 +577,6 @@ def ResultsScreen() -> Control:
                 url_user=getattr(r, "url_user", None),
                 url_main=getattr(r, "url_main", None),
                 query_time=getattr(r, "query_time", None),
-                on_open=lambda url: _open_url(url),
                 on_tap=lambda item=r: _show_username_details(item),
                 enrichment=state.enrichments.get(
                     getattr(r, "url_user", None) or getattr(r, "url_main", None) or "",
@@ -483,6 +590,8 @@ def ResultsScreen() -> Control:
                 protection=tuple(getattr(r, "protection", None) or ()),
                 badge=getattr(r, "badge", "") or "",
                 keyword_hit=bool(getattr(r, "keyword_hit", False)),
+                target=getattr(r, "target", "") or "",
+                primary_query=username_view.username or "",
             )
 
         def _username_filter_key(r):
@@ -497,20 +606,24 @@ def ResultsScreen() -> Control:
             u_key = getattr(r, "url_user", None) or getattr(r, "url_main", None) or ""
             enrich = state.enrichments.get(u_key) if state.enrichments else None
             if enrich and isinstance(enrich, dict):
-                if enrich.get("name"):
-                    parts.append(str(enrich["name"]))
-                if enrich.get("fullname"):
-                    parts.append(str(enrich["fullname"]))
+                # Every extracted value is searchable — no key list.
+                from core.fields import iter_strings
+
+                parts.extend(str(value) for value in iter_strings(enrich))
             return " ".join(parts)
 
         found_items = _filter_by_name(username_view.found, _username_filter_key)
         notfound_items = _filter_by_name(username_view.not_found, _username_filter_key)
         error_items = _filter_by_name(username_view.errors, _username_filter_key)
 
-        # Predictable alphabetical ordering (A-Z by site name) across all tabs
-        found_items.sort(key=lambda r: (getattr(r, "site_name", "") or "").lower())
-        notfound_items.sort(key=lambda r: (getattr(r, "site_name", "") or "").lower())
-        error_items.sort(key=lambda r: (getattr(r, "site_name", "") or "").lower())
+        # A-Z by site name when the user keeps sorting on; otherwise keep
+        # Maigret's own result order.
+        if state.sort_results_az:
+            found_items.sort(key=lambda r: (getattr(r, "site_name", "") or "").lower())
+            notfound_items.sort(
+                key=lambda r: (getattr(r, "site_name", "") or "").lower()
+            )
+            error_items.sort(key=lambda r: (getattr(r, "site_name", "") or "").lower())
         total = username_view.total
         checked = username_view.checked
 
@@ -523,21 +636,29 @@ def ResultsScreen() -> Control:
             else "Results will appear as the scan progresses."
         )
         username_lists = [found_items, notfound_items, error_items]
+        active_username_items = username_lists[
+            min(tab_index, len(username_lists) - 1)
+        ]
         username_slot = ft.use_memo(
             lambda: _build_result_list(
-                username_lists[min(tab_index, len(username_lists) - 1)],
+                active_username_items,
                 _empty_title,
                 _empty_msg,
                 _make_username_card,
                 debounced_filter,
+                on_refresh=_refresh_results,
+                visible_limit=visible_count,
+                on_load_more=lambda: _load_more(len(active_username_items)),
             ),
             [
                 tab_index,
                 debounced_filter,
+                visible_count,
                 len(username_view.found),
                 len(username_view.not_found),
                 len(username_view.errors),
-                len(state.enrichments or {}),
+                state.enrichment_version,
+                state.sort_results_az,
             ],
         )
 
@@ -582,14 +703,32 @@ def ResultsScreen() -> Control:
         )
         stats_row = ft.Row(
             controls=[
-                StatCard("Found", str(len(username_view.found)), AppColors.SUCCESS),
+                StatCard(
+                    "Found",
+                    str(len(username_view.found)),
+                    AppColors.SUCCESS,
+                    on_click=lambda: set_tab_index(0),
+                    selected=tab_index == 0,
+                ),
                 StatCard(
                     "Not Found",
                     str(len(username_view.not_found)),
                     ft.Colors.with_opacity(tokens.OPACITY_DIM, ft.Colors.ON_SURFACE),
+                    on_click=lambda: set_tab_index(1),
+                    selected=tab_index == 1,
                 ),
-                StatCard("Errors", str(len(username_view.errors)), AppColors.WARNING),
-                StatCard("Total", str(total), ft.Colors.PRIMARY),
+                StatCard(
+                    "Errors",
+                    str(len(username_view.errors)),
+                    AppColors.WARNING,
+                    on_click=lambda: set_tab_index(2),
+                    selected=tab_index == 2,
+                ),
+                StatCard(
+                    "Total",
+                    str(total),
+                    ft.Colors.PRIMARY,
+                ),
             ],
             spacing=tokens.SPACE_SM,
             alignment=ft.MainAxisAlignment.SPACE_EVENLY,
@@ -629,24 +768,10 @@ def ResultsScreen() -> Control:
     )
     filter_box = ft.Container(
         content=ft.TextField(
+            text_input_action=ft.TextInputAction.SEARCH,
             value=filter_query,
             hint_text=filter_hint,
             prefix_icon=ft.Icons.FILTER_LIST_ROUNDED,
-            border={
-                ft.ControlState.DEFAULT: ft.OutlineInputBorder(
-                    side=ft.BorderSide(
-                        width=1,
-                        color=ft.Colors.with_opacity(
-                            tokens.OPACITY_MEDIUM, ft.Colors.OUTLINE
-                        ),
-                    ),
-                    border_radius=tokens.RADIUS_MD,
-                ),
-                ft.ControlState.FOCUSED: ft.OutlineInputBorder(
-                    side=ft.BorderSide(width=1, color=ft.Colors.PRIMARY),
-                    border_radius=tokens.RADIUS_MD,
-                ),
-            },
             bgcolor=ft.Colors.SURFACE,
             filled=True,
             on_change=lambda e: set_filter_query(e.control.value),
@@ -720,9 +845,60 @@ def ResultsScreen() -> Control:
             ),
         )
 
+    recursion_note = ft.Container(width=0, height=0)
+    if (
+        not is_email_mode
+        and state.recursive_search
+        and (is_running or username_view.checked)
+    ):
+        secondary = int(state.recursive_targets or 0)
+        ids = tuple(state.recursive_new_ids or ())
+        found_via_recursion = int(state.recursive_found or 0)
+        recursion_errors = int(state.recursive_errors or 0)
+        current_id = str(state.recursive_current or "")
+        if current_id:
+            note = (
+                f"Recursive: scanning {current_id} · "
+                f"{found_via_recursion} profile(s) added so far"
+            )
+            note_color = AppColors.SUCCESS
+        elif secondary:
+            note = (
+                f"Recursive: {secondary} secondary target(s) · "
+                f"{found_via_recursion} profile(s) added"
+            )
+            if recursion_errors:
+                note += f" · {recursion_errors} check error(s)"
+            note += " — " + ", ".join(str(item) for item in ids)
+            note_color = AppColors.SUCCESS
+        elif is_running:
+            note = "Recursive: looking for secondary IDs…"
+            note_color = ft.Colors.ON_SURFACE_VARIANT
+        else:
+            note = "Recursive: no secondary IDs found in this scan"
+            note_color = ft.Colors.ON_SURFACE_VARIANT
+        recursion_note = ft.Container(
+            content=ft.Row(
+                [
+                    ft.Icon(ft.Icons.SYNC_ALT_ROUNDED, size=14, color=note_color),
+                    ft.Text(
+                        note,
+                        size=tokens.FONT_XS,
+                        color=note_color,
+                        no_wrap=False,
+                    ),
+                ],
+                spacing=tokens.SPACE_SM,
+            ),
+            padding=ft.Padding(
+                tokens.SPACE_XL, 0, tokens.SPACE_XL, tokens.SPACE_XS
+            ),
+        )
+
     return ft.Column(
         controls=[
             progress_section,
+            recursion_note,
             stats_card,
             filter_box,
             tabs,

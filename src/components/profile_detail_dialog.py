@@ -1,6 +1,8 @@
-"""ProfileDetailDialog — rich inspection modals for OSINT results.
+"""ProfileDetailDialog — complete OSINT inspection modals.
 
-Extracted helpers: EmailDossier + UsernameDossier share DossierRow.
+Both dossiers render the *entire* upstream record through `core.fields`: no
+fixed key list, no truncation. A hero row carries the inferred identity and
+status; every other key the engine returned appears in its category section.
 """
 
 from __future__ import annotations
@@ -11,102 +13,247 @@ import logging
 
 import flet as ft
 
+from components.field_section import render_sections
 from core import tokens
 from core.constants import ERR_OPEN_URL
-from core.geo_utils import resolve_location
+from core.fields import build_sections, identity_preview
+from core.platform_services import clipboard, url_launcher
 from core.theme import AppColors
 
 logger = logging.getLogger("ProfileDetailDialog")
 
 
 def _stringify(value) -> str:
-    """Render any enrichment value as display text.
-
-    socid-extractor's extract() can return non-string values (its final dict
-    keeps lists/dicts as-is), so a plain `str()`/`join()` explodes on shapes
-    like a list of link dicts — which killed the dossier modal mid-build on
-    rich results.
-    """
     if isinstance(value, str):
         return value
     if isinstance(value, (list, tuple)):
-        parts = []
-        for item in value:
-            if isinstance(item, str):
-                parts.append(item)
-            elif isinstance(item, dict):
-                for key in ("url", "link", "href", "value"):
-                    if isinstance(item.get(key), str):
-                        parts.append(item[key])
-                        break
-                else:
-                    parts.append(str(item))
-            else:
-                parts.append(str(item))
-        return ", ".join(parts)
+        return ", ".join(_stringify(item) for item in value)
     return str(value)
 
 
-def _dossier_row(
-    page: ft.Page,
-    icon: ft.IconData,
-    title: str,
-    value: str,
-    can_copy: bool = False,
-) -> ft.Container:
-    """Shared detail row with optional copy — used by both dossiers."""
-    copy_btn = (
-        ft.IconButton(
-            icon=ft.Icons.CONTENT_COPY_ROUNDED,
-            icon_size=16,
-            tooltip=f"Copy {title}",
-            on_click=lambda e, v=value, t=title: asyncio.create_task(
-                _copy_text(page, v, t)
-            ),
-        )
-        if can_copy
-        else ft.Container(width=0)
-    )
-    return ft.Container(
-        content=ft.Row(
-            [
-                ft.Icon(icon, size=16, color=AppColors.PRIMARY),
-                ft.Column(
-                    [
-                        ft.Text(
-                            title,
-                            size=tokens.FONT_XS,
-                            color=ft.Colors.ON_SURFACE_VARIANT,
-                        ),
-                        ft.Text(
-                            value,
-                            size=tokens.FONT_SM,
-                            weight=ft.FontWeight.W_500,
-                            color=ft.Colors.ON_SURFACE,
-                            selectable=True,
-                        ),
-                    ],
-                    spacing=0,
-                    expand=True,
-                ),
-                copy_btn,
-            ],
-            spacing=tokens.SPACE_SM,
-            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-        ),
-        padding=ft.Padding(0, 4, 0, 4),
-    )
+def _json_safe(value):
+    """Best-effort JSON value for the raw-data viewer (never raises)."""
+    try:
+        json.dumps(value)
+        return value
+    except (TypeError, ValueError):
+        return _stringify(value)
 
 
 async def _copy_text(page: ft.Page, text: str, label: str):
     try:
-        cb = ft.Clipboard()
-        await cb.set(text)
+        await clipboard().set(text)
         from core.notify import show_snack
 
         show_snack(page, f"{label} copied to clipboard", bgcolor=AppColors.SUCCESS)
     except Exception as exc:
         logger.warning("Copy failed: %s", exc)
+
+
+def _status_pill(status: str) -> ft.Control:
+    claimed = status == "Claimed"
+    available = status in ("Available", "Illegal")
+    color = AppColors.SUCCESS if claimed else (AppColors.WARNING if available else AppColors.ERROR)
+    label = "Confirmed" if claimed else ("Not Registered" if available else status)
+    return ft.Container(
+        content=ft.Text(
+            label,
+            size=tokens.FONT_XS,
+            weight=ft.FontWeight.W_700,
+            color=color,
+        ),
+        padding=ft.Padding(
+            tokens.SPACE_SM, tokens.SPACE_XS, tokens.SPACE_SM, tokens.SPACE_XS
+        ),
+        border_radius=tokens.RADIUS_SM,
+        bgcolor=ft.Colors.with_opacity(0.12, color),
+    )
+
+
+def _hero(
+    page: ft.Page,
+    *,
+    title: str,
+    subtitle: str,
+    status: str,
+    avatar_url: str | None,
+    verified: bool,
+) -> ft.Control:
+    leading: ft.Control
+    if avatar_url and avatar_url.startswith("http"):
+        leading = ft.Image(
+            src=avatar_url,
+            width=56,
+            height=56,
+            border_radius=28,
+            fit=ft.BoxFit.COVER,
+            error_content=ft.Icon(
+                ft.Icons.PERSON_ROUNDED, size=28, color=AppColors.PRIMARY
+            ),
+        )
+        try:
+            asyncio.get_running_loop().create_task(_warm_avatar(avatar_url))
+        except RuntimeError:
+            # Built outside a running loop (tests / early preview) — the
+            # Image still loads the remote URL.
+            pass
+    else:
+        leading = ft.Container(
+            content=ft.Icon(ft.Icons.PERSON_ROUNDED, size=28, color=AppColors.PRIMARY),
+            width=56,
+            height=56,
+            border_radius=28,
+            bgcolor=ft.Colors.with_opacity(0.10, AppColors.PRIMARY),
+            alignment=ft.Alignment.CENTER,
+        )
+    return ft.Row(
+        [
+            leading,
+            ft.Column(
+                [
+                    ft.Row(
+                        [
+                            ft.Text(
+                                title,
+                                size=tokens.FONT_MD,
+                                weight=ft.FontWeight.BOLD,
+                                font_family="Outfit",
+                                selectable=True,
+                            ),
+                            ft.Icon(
+                                ft.Icons.VERIFIED_ROUNDED,
+                                size=16,
+                                color=AppColors.SUCCESS,
+                            )
+                            if verified
+                            else ft.Container(width=0),
+                        ],
+                        spacing=tokens.SPACE_XS,
+                        wrap=True,
+                    ),
+                    ft.Text(
+                        subtitle,
+                        size=tokens.FONT_XS,
+                        color=ft.Colors.with_opacity(
+                            tokens.OPACITY_DIM, ft.Colors.ON_SURFACE
+                        ),
+                        selectable=True,
+                    ),
+                ],
+                spacing=2,
+                expand=True,
+            ),
+            _status_pill(status),
+        ],
+        spacing=tokens.SPACE_MD,
+        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+    )
+
+
+async def _warm_avatar(url: str) -> None:
+    try:
+        from services.cache_service import schedule_avatar_download
+
+        await schedule_avatar_download(url)
+    except Exception as exc:
+        logger.debug("Avatar warm skipped: %s", exc)
+
+
+def _raw_block(payload: dict) -> ft.Control:
+    text = json.dumps(
+        {key: _json_safe(value) for key, value in payload.items()},
+        indent=2,
+        ensure_ascii=False,
+        default=str,
+    )
+    return ft.ExpansionTile(
+        title=ft.Text(
+            "All returned data (raw)",
+            size=tokens.FONT_SM,
+            weight=ft.FontWeight.W_600,
+            color=AppColors.PRIMARY,
+        ),
+        leading=ft.Icon(ft.Icons.CODE_ROUNDED, size=16, color=AppColors.PRIMARY),
+        controls=[
+            ft.Container(
+                content=ft.Column(
+                    [
+                        ft.Text(
+                            text,
+                            size=10,
+                            font_family="Courier New",
+                            color=AppColors.TERMINAL_GREEN,
+                            selectable=True,
+                        )
+                    ],
+                    scroll=ft.ScrollMode.AUTO,
+                ),
+                bgcolor=AppColors.TERMINAL_BG,
+                border=ft.Border.all(
+                    1, ft.Colors.with_opacity(tokens.OPACITY_LIGHT, ft.Colors.WHITE)
+                ),
+                border_radius=tokens.RADIUS_SM,
+                padding=tokens.SPACE_SM,
+                height=180,
+            )
+        ],
+    )
+
+
+def _dialog(
+    page: ft.Page,
+    *,
+    title: str,
+    hero: ft.Control,
+    model: dict,
+    actions: list[ft.Control],
+    empty_hint: str,
+) -> None:
+    sections = render_sections(build_sections(model), page)
+    body: list[ft.Control] = [hero]
+    if sections:
+        body.extend(sections)
+    else:
+        body.append(
+            ft.Text(
+                empty_hint,
+                size=tokens.FONT_SM,
+                color=ft.Colors.ON_SURFACE_VARIANT,
+                italic=True,
+            )
+        )
+    body.append(_raw_block(model))
+
+    width = 380
+    try:
+        if page.width:
+            width = max(280, min(380, int(page.width) - 32))
+    except Exception:
+        pass
+
+    dlg = ft.AlertDialog(
+        modal=False,
+        title=ft.Text(
+            title,
+            size=tokens.FONT_MD,
+            weight=ft.FontWeight.BOLD,
+            font_family="Outfit",
+            color=AppColors.PRIMARY,
+        ),
+        content=ft.Container(
+            content=ft.ListView(
+                controls=body,
+                spacing=tokens.SPACE_MD,
+                expand=True,
+                padding=0,
+            ),
+            width=width,
+            height=460,
+        ),
+        actions=actions,
+        actions_alignment=ft.MainAxisAlignment.END,
+    )
+    page.show_dialog(dlg)
 
 
 def _email_dossier(
@@ -122,7 +269,8 @@ def _email_dossier(
     method: str | None,
     rate_limit: bool,
     frequent_rate_limit: bool,
-):
+    on_recheck=None,
+) -> None:
     platform_url = url_main or (
         f"https://{site_name.lower()}.com"
         if "." not in site_name
@@ -131,258 +279,102 @@ def _email_dossier(
     if not platform_url.startswith("http"):
         platform_url = f"https://{platform_url}"
 
-    async def _launch_platform_url():
+    from core.actions import open_url_action
+
+    open_action = open_url_action(platform_url)
+
+    media = others.get("media") or {}
+    preview = identity_preview(media)
+    display_name = _stringify(preview["name"] or site_name)
+
+    model: dict = {
+        "platform": site_name,
+        "domain": others.get("domain") or _domain_of(platform_url),
+        "checked_email": target_query,
+        "detection_method": method,
+        "masked_recovery_email": email_recovery,
+        "recovery_phone": phone_number,
+        "rate_limited": bool(rate_limit),
+        "frequently_rate_limited": bool(frequent_rate_limit),
+        "probe_response_seconds": round(query_time, 3) if query_time else None,
+        "source_url": others.get("url") or url_main,
+        "message": others.get("message"),
+        "error": others.get("error"),
+        "extra": others.get("extra"),
+        "media": media,
+    }
+    model = {key: value for key, value in model.items() if value not in (None, "", {})}
+
+    if rate_limit or frequent_rate_limit:
+        model["notice"] = "This endpoint enforces strict rate limits."
+
+    async def _launch():
         page.pop_dialog()
         try:
-            await ft.UrlLauncher().launch_url(platform_url)
+            await url_launcher().launch_url(platform_url)
         except Exception as exc:
             logger.warning("Failed to launch platform URL %s: %s", platform_url, exc)
             from core.notify import show_snack
 
             show_snack(page, ERR_OPEN_URL, bgcolor=AppColors.ERROR)
 
-    # P1-3: prefer the instant client-side open; fall back to the Python
-    # path only when no page context exists (test harness / early init).
-    from core.actions import open_url_action
-
-    platform_open = open_url_action(platform_url)
-
-    status_text = (
-        "Account Confirmed"
-        if status == "Claimed"
-        else "Rate Limited"
-        if rate_limit or status in ("Error", "WAF")
-        else "No Account Found"
-    )
-    status_color = (
-        AppColors.SUCCESS
-        if status == "Claimed"
-        else AppColors.WARNING
-        if rate_limit or status in ("Error", "WAF")
-        else ft.Colors.ON_SURFACE_VARIANT
-    )
-    status_bg = (
-        ft.Colors.with_opacity(tokens.OPACITY_LIGHT, AppColors.SUCCESS)
-        if status == "Claimed"
-        else ft.Colors.with_opacity(tokens.OPACITY_LIGHT, AppColors.WARNING)
-        if rate_limit or status in ("Error", "WAF")
-        else ft.Colors.with_opacity(tokens.OPACITY_SUBTLE, ft.Colors.ON_SURFACE)
-    )
-
-    header_row = ft.Row(
-        controls=[
-            ft.Container(
-                content=ft.Icon(
-                    ft.Icons.ALTERNATE_EMAIL_ROUNDED
-                    if status == "Claimed"
-                    else ft.Icons.LANGUAGE_ROUNDED,
-                    size=28,
-                    color=status_color,
-                ),
-                width=56,
-                height=56,
-                border_radius=28,
-                bgcolor=ft.Colors.with_opacity(0.12, status_color),
-                alignment=ft.Alignment.CENTER,
+    actions = [
+        ft.TextButton(
+            "Copy Platform URL",
+            icon=ft.Icons.LINK_ROUNDED,
+            on_click=lambda e: asyncio.create_task(
+                _copy_text(page, platform_url, "Platform website link")
             ),
-            ft.Column(
-                controls=[
-                    ft.Row(
-                        [
-                            ft.Text(
-                                site_name.capitalize(),
-                                size=tokens.FONT_LG,
-                                weight=ft.FontWeight.BOLD,
-                                font_family="Outfit",
-                                max_lines=1,
-                                overflow=ft.TextOverflow.ELLIPSIS,
-                                expand=True,
-                            ),
-                            ft.Container(
-                                content=ft.Text(
-                                    status_text,
-                                    size=tokens.FONT_XS,
-                                    weight=ft.FontWeight.BOLD,
-                                    color=status_color,
-                                ),
-                                padding=ft.Padding(8, 3, 8, 3),
-                                border_radius=tokens.RADIUS_SM,
-                                bgcolor=status_bg,
-                            ),
-                        ],
-                        spacing=tokens.SPACE_SM,
-                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                    ),
-                    ft.Text(
-                        platform_url,
-                        size=tokens.FONT_XS,
-                        color=ft.Colors.with_opacity(
-                            tokens.OPACITY_DIM, ft.Colors.ON_SURFACE
-                        ),
-                        max_lines=1,
-                        overflow=ft.TextOverflow.ELLIPSIS,
-                    ),
-                ],
-                spacing=2,
-                expand=True,
-            ),
-        ],
-        spacing=tokens.SPACE_MD,
-        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-    )
-
-    items: list[ft.Control] = []
-    if target_query:
-        items.append(
-            _dossier_row(
-                page,
-                ft.Icons.MARK_EMAIL_READ_ROUNDED,
-                "Investigated Email",
-                target_query,
-                can_copy=True,
-            )
-        )
-    if method:
-        items.append(
-            _dossier_row(
-                page,
-                ft.Icons.SECURITY_ROUNDED,
-                "Detection Vector",
-                f"{method.capitalize()} API / Endpoint",
-            )
-        )
-    if email_recovery:
-        items.append(
-            _dossier_row(
-                page,
-                ft.Icons.MAIL_LOCK_OUTLINED,
-                "Masked Recovery Email",
-                email_recovery,
-                can_copy=True,
-            )
-        )
-    if phone_number:
-        items.append(
-            _dossier_row(
-                page,
-                ft.Icons.PHONE_ANDROID_ROUNDED,
-                "Recovery Phone Hint",
-                phone_number,
-                can_copy=True,
-            )
-        )
-    if others.get("FullName"):
-        items.append(
-            _dossier_row(
-                page,
-                ft.Icons.PERSON_OUTLINE_ROUNDED,
-                "Disclosed Full Name",
-                str(others["FullName"]),
-                can_copy=True,
-            )
-        )
-    if others.get("Date, time of the creation"):
-        items.append(
-            _dossier_row(
-                page,
-                ft.Icons.CALENDAR_TODAY_ROUNDED,
-                "Account Created Timestamp",
-                str(others["Date, time of the creation"]),
-            )
-        )
-    if query_time:
-        items.append(
-            _dossier_row(
-                page,
-                ft.Icons.TIMER_OUTLINED,
-                "Probe Response Time",
-                f"{query_time:.2f} seconds",
-            )
-        )
-    if frequent_rate_limit or rate_limit:
-        items.append(
-            ft.Container(
-                content=ft.Row(
-                    [
-                        ft.Icon(
-                            ft.Icons.WARNING_AMBER_ROUNDED,
-                            color=AppColors.WARNING,
-                            size=16,
-                        ),
-                        ft.Text(
-                            "Platform endpoint enforces strict rate limits.",
-                            size=tokens.FONT_XS,
-                            color=AppColors.WARNING,
-                            expand=True,
-                        ),
-                    ],
-                    spacing=tokens.SPACE_SM,
-                ),
-                padding=ft.Padding(8, 4, 8, 4),
-                border_radius=tokens.RADIUS_SM,
-                bgcolor=ft.Colors.with_opacity(0.1, AppColors.WARNING),
-                margin=ft.Margin(0, tokens.SPACE_XS, 0, tokens.SPACE_XS),
-            )
-        )
-
-    def _dismiss(e):
-        page.pop_dialog()
-
-    dlg = ft.AlertDialog(
-        modal=False,
-        title=ft.Text(
-            "Email Intelligence Dossier",
-            size=tokens.FONT_MD,
-            weight=ft.FontWeight.BOLD,
-            font_family="Outfit",
-            color=AppColors.PRIMARY,
         ),
-        content=ft.Container(
-            content=ft.Column(
-                controls=[
-                    header_row,
-                    ft.Divider(
-                        height=tokens.SPACE_MD,
-                        color=ft.Colors.with_opacity(0.1, ft.Colors.OUTLINE),
-                    ),
-                    ft.ListView(
-                        controls=items,
-                        spacing=tokens.SPACE_XS,
-                        expand=True,
-                        padding=0,
-                    ),
-                ],
-                spacing=0,
-                expand=True,
+        ft.FilledButton(
+            content=ft.Text(
+                "Visit Website", weight=ft.FontWeight.W_600, color=ft.Colors.WHITE
             ),
-            width=380,
-            height=420,
+            icon=ft.Icons.OPEN_IN_BROWSER_ROUNDED,
+            action=open_action,
+            on_click=(
+                (lambda e: page.pop_dialog())
+                if open_action
+                else lambda e: asyncio.create_task(_launch())
+            ),
         ),
-        actions=[
+    ]
+    if on_recheck is not None:
+        actions.insert(
+            0,
             ft.TextButton(
-                "Copy Platform URL",
-                icon=ft.Icons.LINK_ROUNDED,
-                on_click=lambda e: asyncio.create_task(
-                    _copy_text(page, platform_url, "Platform website link")
-                ),
+                "Re-check This Platform",
+                icon=ft.Icons.REFRESH_ROUNDED,
+                tooltip="Run only this validator again",
+                on_click=lambda e: (page.pop_dialog(), on_recheck()),
             ),
-            ft.FilledButton(
-                content=ft.Text(
-                    "Visit Website", weight=ft.FontWeight.W_600, color=ft.Colors.WHITE
-                ),
-                icon=ft.Icons.OPEN_IN_BROWSER_ROUNDED,
-                action=platform_open,
-                on_click=(
-                    (lambda e: page.pop_dialog())
-                    if platform_open
-                    else lambda e: asyncio.create_task(_launch_platform_url())
-                ),
-            ),
-            ft.TextButton("Close", on_click=_dismiss),
-        ],
-        actions_alignment=ft.MainAxisAlignment.END,
+        )
+    actions.append(ft.TextButton("Close", on_click=lambda e: page.pop_dialog()))
+
+    _dialog(
+        page,
+        title="Email Intelligence Dossier",
+        hero=_hero(
+            page,
+            title=display_name,
+            subtitle=platform_url,
+            status=status,
+            avatar_url=preview["avatar"],
+            verified=bool(preview["verified"]),
+        ),
+        model=model,
+        actions=actions,
+        empty_hint="The validator returned no metadata beyond the status above.",
     )
-    page.show_dialog(dlg)
+
+
+def _domain_of(url: str) -> str:
+    try:
+        from urllib.parse import urlparse
+
+        return urlparse(url).netloc.removeprefix("www.")
+    except Exception:
+        return ""
 
 
 def _username_dossier(
@@ -395,7 +387,17 @@ def _username_dossier(
     query_time: float | None,
     others: dict,
     enrichment: dict,
-):
+    *,
+    extra: dict | None = None,
+    ids_data: dict | None = None,
+    tags: list[str] | None = None,
+    protection: list[str] | None = None,
+    error_type: str | None = None,
+    error_hint: str = "",
+    context: str | None = None,
+    keyword_hit: bool = False,
+    http_status: str | None = None,
+) -> None:
     profile_url = (
         url_user
         or url_main
@@ -408,488 +410,112 @@ def _username_dossier(
     if not str(profile_url).startswith("http"):
         profile_url = f"https://{profile_url}"
 
-    async def _launch_profile_url():
+    from core.actions import open_url_action
+
+    open_action = open_url_action(profile_url)
+
+    merged: dict = dict(enrichment or {})
+    if others:
+        merged["other_metadata"] = others
+    if ids_data:
+        merged["extracted_ids"] = ids_data
+
+    metadata: dict = dict(extra or {})
+    scan: dict = {}
+    if http_status:
+        scan["http_status"] = http_status
+    if query_time is not None:
+        scan["query_time_seconds"] = round(query_time, 3)
+    if tags:
+        scan["site_tags"] = list(tags)
+    if protection:
+        scan["site_protection"] = list(protection)
+    if error_type:
+        scan["error_type"] = error_type
+    if error_hint:
+        scan["error_hint"] = error_hint
+    if context:
+        scan["context"] = context
+    if keyword_hit:
+        scan["keyword_match"] = True
+    if scan:
+        metadata["scan"] = {**metadata.get("scan", {}), **scan}
+    if metadata:
+        merged["scan_metadata"] = metadata
+
+    preview = identity_preview(merged)
+    display_name = _stringify(preview["name"] or target_query or site_name)
+
+    is_claimed = status == "Claimed"
+    is_available = status in ("Available", "Illegal")
+    title = (
+        "Confirmed Profile Dossier"
+        if is_claimed
+        else ("Target Unregistered" if is_available else "Inspection Inconclusive")
+    )
+
+    async def _launch():
         page.pop_dialog()
         try:
-            await ft.UrlLauncher().launch_url(profile_url)
+            await url_launcher().launch_url(profile_url)
         except Exception as exc:
             logger.warning("Failed to launch profile URL %s: %s", profile_url, exc)
             from core.notify import show_snack
 
             show_snack(page, ERR_OPEN_URL, bgcolor=AppColors.ERROR)
 
-    # P1-3: instant client-side open with Python fallback (see _email_dossier).
-    from core.actions import open_url_action
-
-    profile_open = open_url_action(profile_url)
-
-    enrich = enrichment or {}
-    avatar_url = enrich.get("image") or enrich.get("avatar") or enrich.get("photo")
-    display_name = _stringify(
-        enrich.get("name")
-        or enrich.get("fullname")
-        or others.get("FullName")
-        or target_query
-        or site_name
-    )
-    bio = enrich.get("bio") or enrich.get("description")
-    location = enrich.get("location")
-    uid = enrich.get("uid") or enrich.get("id")
-    followers = enrich.get("follower_count") or enrich.get("followers")
-    following = enrich.get("following_count") or enrich.get("following")
-    posts = enrich.get("posts_count") or enrich.get("posts")
-    join_date = (
-        others.get("Date, time of the creation")
-        or enrich.get("joined")
-        or enrich.get("created_at")
-    )
-    links = enrich.get("links") or enrich.get("url")
-
-    # Validate avatar is http(s) — socid may return relative paths.
-    has_valid_avatar = bool(
-        avatar_url and isinstance(avatar_url, str) and avatar_url.startswith("http")
-    )
-
-    is_claimed = status == "Claimed"
-    is_available = status in ("Available", "Illegal")
-    is_error = not is_claimed and not is_available
-
-    if has_valid_avatar:
-        from services.cache_service import (
-            ensure_cached_avatar,
-            schedule_avatar_download,
-        )
-
-        avatar_control = ft.Image(
-            src=ensure_cached_avatar(avatar_url),
-            width=56,
-            height=56,
-            border_radius=28,
-            fit=ft.BoxFit.COVER,
-            error_content=ft.Container(
-                content=ft.Icon(
-                    ft.Icons.PERSON_ROUNDED, size=28, color=AppColors.PRIMARY
-                ),
-                width=56,
-                height=56,
-                border_radius=28,
-                bgcolor=ft.Colors.with_opacity(0.15, AppColors.PRIMARY),
-                alignment=ft.Alignment.CENTER,
+    actions = [
+        ft.TextButton(
+            "Copy Profile Link" if is_claimed else "Copy Website Link",
+            icon=ft.Icons.LINK_ROUNDED,
+            on_click=lambda e: asyncio.create_task(
+                _copy_text(page, profile_url, "Profile link")
             ),
-        )
-        # Populate the on-device avatar cache in the background so the
-        # next open of this dossier renders with zero network latency.
-        asyncio.create_task(schedule_avatar_download(avatar_url))
-    else:
-        status_color = (
-            AppColors.SUCCESS
-            if is_claimed
-            else AppColors.WARNING
-            if is_error
-            else ft.Colors.ON_SURFACE_VARIANT
-        )
-        avatar_control = ft.Container(
-            content=ft.Icon(
-                ft.Icons.CHECK_CIRCLE_ROUNDED
+        ),
+        ft.FilledButton(
+            content=ft.Text(
+                "Open Profile" if is_claimed else "Visit Website",
+                weight=ft.FontWeight.W_600,
+                color=ft.Colors.WHITE,
+            ),
+            icon=(
+                ft.Icons.OPEN_IN_BROWSER_ROUNDED
                 if is_claimed
-                else (
-                    ft.Icons.INFO_OUTLINE_ROUNDED
-                    if is_available
-                    else ft.Icons.LANGUAGE_ROUNDED
-                ),
-                size=28,
-                color=status_color,
+                else ft.Icons.LANGUAGE_ROUNDED
             ),
-            width=56,
-            height=56,
-            border_radius=28,
-            bgcolor=ft.Colors.with_opacity(0.12, status_color),
-            alignment=ft.Alignment.CENTER,
-        )
-
-    chip_color = (
-        AppColors.SUCCESS
-        if is_claimed
-        else AppColors.WARNING
-        if is_error
-        else ft.Colors.with_opacity(tokens.OPACITY_DIM, ft.Colors.ON_SURFACE)
-    )
-    chip_bg = (
-        ft.Colors.with_opacity(tokens.OPACITY_LIGHT, AppColors.SUCCESS)
-        if is_claimed
-        else ft.Colors.with_opacity(tokens.OPACITY_LIGHT, AppColors.WARNING)
-        if is_error
-        else ft.Colors.with_opacity(tokens.OPACITY_SUBTLE, ft.Colors.ON_SURFACE)
-    )
-
-    header_row = ft.Row(
-        controls=[
-            avatar_control,
-            ft.Column(
-                controls=[
-                    ft.Row(
-                        [
-                            ft.Text(
-                                display_name,
-                                size=tokens.FONT_LG,
-                                weight=ft.FontWeight.BOLD,
-                                font_family="Outfit",
-                                max_lines=1,
-                                overflow=ft.TextOverflow.ELLIPSIS,
-                                expand=True,
-                            ),
-                            ft.Container(
-                                content=ft.Text(
-                                    status,
-                                    size=tokens.FONT_XS,
-                                    weight=ft.FontWeight.BOLD,
-                                    color=chip_color,
-                                ),
-                                padding=ft.Padding(8, 3, 8, 3),
-                                border_radius=tokens.RADIUS_SM,
-                                bgcolor=chip_bg,
-                            ),
-                        ],
-                        spacing=tokens.SPACE_SM,
-                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                    ),
-                    ft.Text(
-                        site_name,
-                        size=tokens.FONT_SM,
-                        color=AppColors.PRIMARY,
-                        weight=ft.FontWeight.W_600,
-                    ),
-                    ft.Text(
-                        profile_url,
-                        size=tokens.FONT_XS,
-                        color=ft.Colors.with_opacity(
-                            tokens.OPACITY_DIM, ft.Colors.ON_SURFACE
-                        ),
-                        max_lines=1,
-                        overflow=ft.TextOverflow.ELLIPSIS,
-                    ),
-                ],
-                spacing=2,
-                expand=True,
+            action=open_action,
+            on_click=(
+                (lambda e: page.pop_dialog())
+                if open_action
+                else lambda e: asyncio.create_task(_launch())
             ),
-        ],
-        spacing=tokens.SPACE_MD,
-        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-    )
-
-    items: list[ft.Control] = []
-    if bio:
-        items.append(
-            ft.Container(
-                content=ft.Column(
-                    [
-                        ft.Text(
-                            "Biography / About",
-                            size=tokens.FONT_XS,
-                            weight=ft.FontWeight.BOLD,
-                            color=AppColors.PRIMARY,
-                            font_family="Outfit",
-                        ),
-                        ft.Text(
-                            str(bio),
-                            size=tokens.FONT_SM,
-                            color=ft.Colors.ON_SURFACE,
-                            selectable=True,
-                        ),
-                    ],
-                    spacing=4,
-                ),
-                padding=tokens.SPACE_MD,
-                border_radius=tokens.RADIUS_MD,
-                bgcolor=ft.Colors.with_opacity(0.04, ft.Colors.ON_SURFACE),
-                border=ft.Border.all(
-                    1, ft.Colors.with_opacity(0.08, ft.Colors.ON_SURFACE)
-                ),
-                margin=ft.Margin(0, tokens.SPACE_SM, 0, tokens.SPACE_SM),
-            )
-        )
-
-    metric_cols = []
-    if followers is not None:
-        metric_cols.append(
-            ft.Column(
-                [
-                    ft.Text(
-                        str(followers),
-                        size=tokens.FONT_MD,
-                        weight=ft.FontWeight.BOLD,
-                        color=AppColors.PRIMARY,
-                        font_family="Outfit",
-                    ),
-                    ft.Text(
-                        "Followers",
-                        size=tokens.FONT_XS,
-                        color=ft.Colors.ON_SURFACE_VARIANT,
-                    ),
-                ],
-                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                spacing=0,
-            )
-        )
-    if following is not None:
-        metric_cols.append(
-            ft.Column(
-                [
-                    ft.Text(
-                        str(following),
-                        size=tokens.FONT_MD,
-                        weight=ft.FontWeight.BOLD,
-                        color=AppColors.PRIMARY,
-                        font_family="Outfit",
-                    ),
-                    ft.Text(
-                        "Following",
-                        size=tokens.FONT_XS,
-                        color=ft.Colors.ON_SURFACE_VARIANT,
-                    ),
-                ],
-                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                spacing=0,
-            )
-        )
-    if posts is not None:
-        metric_cols.append(
-            ft.Column(
-                [
-                    ft.Text(
-                        str(posts),
-                        size=tokens.FONT_MD,
-                        weight=ft.FontWeight.BOLD,
-                        color=AppColors.PRIMARY,
-                        font_family="Outfit",
-                    ),
-                    ft.Text(
-                        "Posts", size=tokens.FONT_XS, color=ft.Colors.ON_SURFACE_VARIANT
-                    ),
-                ],
-                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                spacing=0,
-            )
-        )
-    if metric_cols:
-        items.append(
-            ft.Container(
-                content=ft.Row(
-                    metric_cols, alignment=ft.MainAxisAlignment.SPACE_EVENLY
-                ),
-                padding=tokens.SPACE_MD,
-                border_radius=tokens.RADIUS_MD,
-                bgcolor=ft.Colors.with_opacity(0.06, AppColors.PRIMARY),
-                margin=ft.Margin(0, 0, 0, tokens.SPACE_SM),
-            )
-        )
-    if location:
-        loc_text = _stringify(location)
-        geo = resolve_location(loc_text)
-        loc_display = f"{geo.flag} {loc_text}" if (geo and geo.flag) else loc_text
-        items.append(
-            _dossier_row(page, ft.Icons.LOCATION_ON_OUTLINED, "Location", loc_display)
-        )
-    if uid:
-        items.append(
-            _dossier_row(
-                page,
-                ft.Icons.BADGE_OUTLINED,
-                "Account UID / ID",
-                _stringify(uid),
-                can_copy=True,
-            )
-        )
-    if join_date:
-        items.append(
-            _dossier_row(
-                page,
-                ft.Icons.CALENDAR_TODAY_ROUNDED,
-                "Account Created / Joined",
-                _stringify(join_date),
-            )
-        )
-    if links:
-        link_str = _stringify(links)
-        items.append(
-            _dossier_row(
-                page,
-                ft.Icons.LINK_ROUNDED,
-                "External Links / Websites",
-                link_str,
-                can_copy=True,
-            )
-        )
-    if query_time:
-        items.append(
-            _dossier_row(
-                page,
-                ft.Icons.TIMER_OUTLINED,
-                "Response Time",
-                f"{query_time:.2f} seconds",
-            )
-        )
-
-    # Raw OSINT metadata payload preview
-    raw_payload = {}
-    if enrich:
-        raw_payload["enrichment"] = enrich
-    if others:
-        raw_payload["others"] = others
-    if raw_payload:
-        json_str = json.dumps(raw_payload, indent=2, ensure_ascii=False)
-        items.append(
-            ft.ExpansionTile(
-                title=ft.Text(
-                    "Raw OSINT Indicators / JSON",
-                    size=tokens.FONT_SM,
-                    weight=ft.FontWeight.W_600,
-                    color=AppColors.PRIMARY,
-                ),
-                leading=ft.Icon(
-                    ft.Icons.CODE_ROUNDED, size=16, color=AppColors.PRIMARY
-                ),
-                controls=[
-                    ft.Container(
-                        content=ft.Column(
-                            [
-                                ft.Text(
-                                    json_str,
-                                    size=10,
-                                    font_family="Courier New",
-                                    color=AppColors.TERMINAL_GREEN,
-                                    selectable=True,
-                                )
-                            ],
-                            scroll=ft.ScrollMode.AUTO,
-                        ),
-                        bgcolor=AppColors.TERMINAL_BG,
-                        border=ft.Border.all(
-                            1,
-                            ft.Colors.with_opacity(
-                                tokens.OPACITY_LIGHT, ft.Colors.WHITE
-                            ),
-                        ),
-                        border_radius=tokens.RADIUS_SM,
-                        padding=tokens.SPACE_SM,
-                        margin=ft.Margin(0, tokens.SPACE_XS, 0, tokens.SPACE_SM),
-                        height=160,
-                    )
-                ],
-            )
-        )
-
-    def _dismiss(e):
-        page.pop_dialog()
-
-    dialog_title = (
-        "Confirmed Profile Dossier"
-        if is_claimed
-        else ("Target Unregistered" if is_available else "Inspection Inconclusive")
-    )
-
-    empty_fallback_text = (
-        "Profile confirmed on platform. Tap Open Profile to view."
-        if is_claimed
-        else (
-            "Username is available or not registered on this platform."
-            if is_available
-            else "Verification was blocked by anti-bot challenge (Cloudflare/Captcha) or network error."
-        )
-    )
-
-    action_button_text = "Open Profile" if is_claimed else "Visit Website"
-    action_button_icon = (
-        ft.Icons.OPEN_IN_BROWSER_ROUNDED if is_claimed else ft.Icons.LANGUAGE_ROUNDED
-    )
-    copy_button_text = "Copy Profile Link" if is_claimed else "Copy Website Link"
-
-    dlg = ft.AlertDialog(
-        modal=False,
-        title=ft.Text(
-            dialog_title,
-            size=tokens.FONT_MD,
-            weight=ft.FontWeight.BOLD,
-            font_family="Outfit",
-            color=AppColors.PRIMARY,
         ),
-        content=ft.Container(
-            content=ft.Column(
-                controls=[
-                    header_row,
-                    ft.Divider(
-                        height=tokens.SPACE_MD,
-                        color=ft.Colors.with_opacity(0.1, ft.Colors.OUTLINE),
-                    ),
-                    ft.ListView(
-                        controls=items
-                        if items
-                        else [
-                            ft.Container(
-                                content=ft.Row(
-                                    [
-                                        ft.Icon(
-                                            ft.Icons.CHECK_CIRCLE_OUTLINE_ROUNDED
-                                            if is_claimed
-                                            else (
-                                                ft.Icons.INFO_OUTLINE_ROUNDED
-                                                if is_available
-                                                else ft.Icons.WARNING_AMBER_ROUNDED
-                                            ),
-                                            size=16,
-                                            color=status_color,
-                                        ),
-                                        ft.Text(
-                                            empty_fallback_text,
-                                            size=tokens.FONT_SM,
-                                            color=ft.Colors.ON_SURFACE_VARIANT,
-                                            italic=True,
-                                            expand=True,
-                                        ),
-                                    ],
-                                    spacing=tokens.SPACE_SM,
-                                ),
-                                padding=tokens.SPACE_SM,
-                            )
-                        ],
-                        spacing=tokens.SPACE_XS,
-                        expand=True,
-                        padding=0,
-                    ),
-                ],
-                spacing=0,
-                expand=True,
-            ),
-            width=380,
-            height=420,
+        ft.TextButton("Close", on_click=lambda e: page.pop_dialog()),
+    ]
+
+    _dialog(
+        page,
+        title=title,
+        hero=_hero(
+            page,
+            title=display_name,
+            subtitle=f"{site_name} · {profile_url}",
+            status=status,
+            avatar_url=preview["avatar"],
+            verified=bool(preview["verified"]),
         ),
-        actions=[
-            ft.TextButton(
-                copy_button_text,
-                icon=ft.Icons.LINK_ROUNDED,
-                on_click=lambda e: asyncio.create_task(
-                    _copy_text(page, profile_url, "Platform link")
-                ),
-            ),
-            ft.FilledButton(
-                content=ft.Text(
-                    action_button_text,
-                    weight=ft.FontWeight.W_600,
-                    color=ft.Colors.WHITE,
-                ),
-                icon=action_button_icon,
-                action=profile_open,
-                on_click=(
-                    (lambda e: page.pop_dialog())
-                    if profile_open
-                    else lambda e: asyncio.create_task(_launch_profile_url())
-                ),
-            ),
-            ft.TextButton("Close", on_click=_dismiss),
-        ],
-        actions_alignment=ft.MainAxisAlignment.END,
+        model=merged,
+        actions=actions,
+        empty_hint=(
+            "Profile confirmed on platform. Tap Open Profile to view."
+            if is_claimed
+            else (
+                "Username is available or not registered on this platform."
+                if is_available
+                else "Verification was blocked by anti-bot challenge or a network error."
+            )
+        ),
     )
-    page.show_dialog(dlg)
 
 
 def show_profile_detail_dialog(
@@ -908,8 +534,19 @@ def show_profile_detail_dialog(
     rate_limit: bool = False,
     frequent_rate_limit: bool = False,
     enrichment: dict | None = None,
+    *,
+    extra: dict | None = None,
+    ids_data: dict | None = None,
+    tags: list[str] | None = None,
+    protection: list[str] | None = None,
+    error_type: str | None = None,
+    error_hint: str = "",
+    context: str | None = None,
+    keyword_hit: bool = False,
+    http_status: str | None = None,
+    on_recheck=None,
 ) -> None:
-    """Display rich intelligence modal tailored for Username or Email OSINT."""
+    """Display the complete intelligence dossier for a result."""
     if not page:
         return
     others = others or {}
@@ -929,6 +566,7 @@ def show_profile_detail_dialog(
                 method,
                 rate_limit,
                 frequent_rate_limit,
+                on_recheck=on_recheck,
             )
         else:
             _username_dossier(
@@ -941,10 +579,17 @@ def show_profile_detail_dialog(
                 query_time,
                 others,
                 enrichment,
+                extra=extra,
+                ids_data=ids_data,
+                tags=tags,
+                protection=protection,
+                error_type=error_type,
+                error_hint=error_hint,
+                context=context,
+                keyword_hit=keyword_hit,
+                http_status=http_status,
             )
     except Exception:
-        # Never fail silently — a mid-build crash here leaves the tap doing
-        # nothing on device. Log the full traceback and tell the user.
         logger.exception(
             "Dossier dialog failed to build (mode=%s, site=%s)", mode, site_name
         )

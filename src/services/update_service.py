@@ -50,8 +50,15 @@ class UpdateInfo:
 class UpdateService:
     """Service to query GitHub for remote version and announcement metadata."""
 
-    def __init__(self, config_url: str = UPDATE_CONFIG_URL):
+    def __init__(
+        self,
+        config_url: str = UPDATE_CONFIG_URL,
+        current_build: int | None = None,
+    ):
         self.config_url = config_url
+        # The build the running artifact reports (Page.get_package_info);
+        # None falls back to the compiled-in constant.
+        self.current_build = current_build
 
     async def check_for_update(self) -> dict | None:
         """Fetch remote config. Returns dict if a newer build exists, else None."""
@@ -70,10 +77,8 @@ class UpdateService:
                 return None
 
             server_build = data.get("build_number", 0)
-            if (
-                not isinstance(server_build, int)
-                or server_build <= APP_BUILD_NUMBER
-            ):
+            current_build = self.current_build or APP_BUILD_NUMBER
+            if not isinstance(server_build, int) or server_build <= current_build:
                 return None
             info = UpdateInfo(
                 version=str(data.get("version", APP_VERSION)),
@@ -96,7 +101,7 @@ class UpdateService:
             logger.info(
                 "New update/announcement found: build %s (current: %s)",
                 server_build,
-                APP_BUILD_NUMBER,
+                current_build,
             )
             return info.to_dict()
 

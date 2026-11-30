@@ -3,14 +3,23 @@
 from __future__ import annotations
 
 import flet as ft
+from flet.components.observable import Observable
 
-from core.constants import MODE_USERNAME
-
-_ENRICHMENT_CAP = 200
+from core.constants import APP_BUILD_NUMBER, APP_VERSION, MODE_USERNAME
 
 
 @ft.observable
 class AppState:
+    # Fields that are read on render but must never be deep-wrapped or
+    # notify on every write (10k-row snapshots, per-tap selections).
+    _PLAIN_FIELDS = frozenset({"results_cache", "enrichments", "selected_sites"})
+
+    def __setattr__(self, name, value):
+        if name in AppState._PLAIN_FIELDS:
+            object.__setattr__(self, name, value)
+            return
+        Observable.__setattr__(self, name, value)
+
     # --- Top-level flags ---
     is_loading: bool = False
     is_searching: bool = False
@@ -32,6 +41,9 @@ class AppState:
     target_results: dict | None = None  # {username: SearchProgress}
     search_progress: object | None = None  # SearchProgress | None — keep untyped
     progress_version: int = 0
+    # Bumped when a NEW query starts, so chunked views reset to their first
+    # page even if they stayed mounted.
+    scan_generation: int = 0
     search_error: str | None = None
 
     # --- Theme ---
@@ -56,9 +68,12 @@ class AppState:
     email_total_modules: int = 0
 
     # --- Profile enrichment ---
-    # {url_or_site_name: {field: value, ...}} from socid-extractor
-    # Capped at _ENRICHMENT_CAP via set_enrichment() to avoid long-session growth.
+    # {url_or_site_name: {field: value, ...}} from socid-extractor — every
+    # extracted record is kept; the user clears the session explicitly.
     enrichments: dict | None = None
+    # Bumped whenever enrichment payloads change (values, not just count),
+    # so memoized card lists invalidate when new facts stream in.
+    enrichment_version: int = 0
 
     # --- History & Result Cache ---
     history: list | None = None
@@ -72,6 +87,10 @@ class AppState:
     email_timeout: int = 10
     email_concurrency: int = 12
     email_only_found: bool = False
+    # TLS profile for holehe-v2's 18 impersonation-backed validators.
+    email_fingerprint: str = "auto"
+    # Re-run rate-limited/unavailable validators once at half concurrency.
+    email_retry_failed: bool = False
     proxy_url: str = ""
     enrichment_mode: str = "full"
     no_password_recovery: bool = False
@@ -82,13 +101,34 @@ class AppState:
     cookies_path: str = ""
     i2p_proxy: str = ""
     check_domains: bool = False
+    # FlareSolverr / CloudflareBypassForScraping endpoint (Maigret
+    # --cloudflare-bypass). Empty = bypass off.
+    cloudflare_bypass_url: str = ""
+    # Maigret --permute: expand multiple identifiers into combinations.
+    permute_usernames: bool = False
+    # Maigret --ignore-ids / include/exclude-tags.
+    ignore_ids: list | None = None
+    include_tags: list | None = None
+    exclude_tags: list | None = None
+    # Results reporting order (Maigret --reports-sorting equivalent).
+    sort_results_az: bool = True
+    # DB health: persist flagged sites as scan exclusions.
+    auto_disable_unhealthy: bool = True
+    # AI Analysis export — router-only. The selected model id and the live
+    # catalog rows (id, tier, latency, label) come from the Kiri Router.
+    ai_model: str = ""
+    ai_models: list | None = None
+    ai_model_rows: list | None = None
+    # Local Kiri Router (Colab pattern): always running while the app is up.
+    ai_router_url: str = ""
+    # Router lifecycle, published by services.router on every real change:
+    # starting | ready | stopped | unavailable (Colab/DDGS contract).
+    ai_router_status: str = "starting"
+    ai_router_port: int | None = None
+    # Bumped whenever the gateway catalog changes, so views can rebuild.
+    ai_catalog_revision: int = 0
     # P3-6 sites flagged by the sampled DB-health panel (excluded on load)
     unhealthy_sites: list[str] | None = None
-    # Owner tested the biometric History lock and chose it as the default:
-    # ON (stored user choices still honored; devices without biometrics
-    # bypass via biometric_service, so nobody gets stranded).
-    biometric_lock: bool = True
-    history_unlocked: bool = False
     selected_sites: list[str] | None = None
     use_local_db: bool = True
     custom_manifest: str = ""
@@ -101,8 +141,6 @@ class AppState:
     max_connections: int = 50
     retries: int = 0
     dns_resolver: str = "threaded"
-    use_curl_cffi: bool = True
-    safe_search: bool = False
 
     # --- Site database ---
     # Total sites in the active site database (0 until first load lands).
@@ -118,6 +156,47 @@ class AppState:
     # Inverted index {tag -> [site names]} built after each DB load —
     # powers O(1) category chip filtering in SitesScreen.
     sites_tag_index: dict | None = None
+    # Ranked top slice for the "Top-ranked" selection preset (derived from
+    # the live Alexa ordering, never a hardcoded site list).
+    sites_popular: list | None = None
+    # Every tag in the active DB as (tag, site_count), most common first —
+    # the Sites screen chips are generated from this, not a fixed list.
+    sites_all_tags: list | None = None
+
+    # Bumped on page resize so width-dependent layouts re-render.
+    viewport_version: int = 0
+    # Last known viewport width. `page.width` is unset on the first render
+    # and is not observable, so resize events fill this in and rows read it.
+    viewport_width: int = 0
+    # Live census of Maigret's adult tag (`porn` — the DB has no `nsfw` tag).
+    adult_sites_total: int = 0
+    # Recursive pass outcome for the current search (worker-thread writes;
+    # read on progress ticks). Honest UI instead of a silent toggle.
+    recursive_targets: int = 0
+    recursive_new_ids: list | None = None
+    # Live recursion progress: which secondary id is being scanned and how
+    # many profiles the secondary passes have added to the same result set.
+    recursive_current: str = ""
+    recursive_found: int = 0
+    recursive_errors: int = 0
+
+    # --- Installed package (Page.get_package_info on the built app) ---
+    # Empty until the platform reports them; UI falls back to the build
+    # constants only when the package cannot be identified (e.g. `flet run`).
+    installed_version: str = ""
+    installed_build: int = 0
+    installer_store: str = ""
+    build_signature: str = ""
+    install_time: str = ""
+    update_time: str = ""
+
+    @property
+    def app_version(self) -> str:
+        return self.installed_version or APP_VERSION
+
+    @property
+    def app_build(self) -> int:
+        return self.installed_build or APP_BUILD_NUMBER
 
     # --- Update & Announcement ---
     update_available: bool = False
@@ -135,17 +214,31 @@ class AppState:
         self.target_results = {}
         self.sites_cache = []
         self.sites_tags_map = {}
+        self.sites_popular = []
+        self.sites_all_tags = []
         self.email_results = []
         self.enrichments = {}
         self.update_data = None
         self.search_error = None
+        # Heavy caches stay plain dicts. Flet 1.1 deep-wraps every nested
+        # list/dict on observable assignment, which would copy each 10k-row
+        # result snapshot into ObservableDicts. Renders are invalidated
+        # explicitly by progress_version / enrichment_version instead.
+        object.__setattr__(self, "results_cache", {})
+        object.__setattr__(self, "enrichments", {})
+        # Selection is patched row-by-row in SitesScreen; making it
+        # non-observable prevents a controller write from rebuilding the
+        # whole 10k-row screen on every checkbox tap. Home reads it when it
+        # next renders (navigation), which is all it needs.
+        object.__setattr__(self, "selected_sites", [])
+        self.recursive_new_ids = []
+        self.ignore_ids = []
+        self.include_tags = []
+        self.exclude_tags = []
 
     def set_cached_result(self, mode: str, query: str, data: dict) -> None:
-        """Store search results with an LRU cap of 30 queries."""
+        """Store a result snapshot — every query is kept, no eviction."""
         key = f"{mode}:{query.strip().lower()}"
-        if len(self.results_cache) >= 30:
-            oldest = next(iter(self.results_cache))
-            del self.results_cache[oldest]
         self.results_cache[key] = data
 
     def get_cached_result(self, mode: str, query: str) -> dict | None:
@@ -154,11 +247,7 @@ class AppState:
         return self.results_cache.get(key)
 
     def set_enrichment(self, url: str, data: dict) -> None:
-        """Add an enrichment with LRU-ish cap at _ENRICHMENT_CAP entries."""
-        if len(self.enrichments) >= _ENRICHMENT_CAP:
-            # Drop oldest key (dict keeps insertion order in 3.7+)
-            oldest = next(iter(self.enrichments))
-            del self.enrichments[oldest]
+        """Add an enrichment — nothing is evicted."""
         self.enrichments[url] = data
 
     def reset_search(self) -> None:

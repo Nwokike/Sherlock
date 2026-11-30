@@ -1,4 +1,4 @@
-"""Sherlock OSINT search engine — powered by Maigret across 5,200+ platforms."""
+"""Sherlock OSINT search engine — powered by the live Maigret database."""
 
 from __future__ import annotations
 
@@ -168,6 +168,52 @@ class SiteResult:
     protection: list[str] = field(default_factory=list)
     badge: str = ""  # "bot" | "dead" | "rate" | "error" | ""
     keyword_hit: bool = False
+    # Full JSON-safe snapshot of every upstream fact for this check (site
+    # metadata + result fields the typed columns don't carry). Rendered by
+    # the dynamic dossier via core.fields.
+    extra: dict = field(default_factory=dict)
+    # Identifier this row was found for. Primary results carry the query;
+    # recursive discoveries carry the secondary id, so the UI can label them
+    # without mixing identities.
+    target: str = ""
+
+
+_SECRET_KEY_TOKENS = frozenset(
+    {
+        "cookie", "cookies", "header", "headers", "authorization", "auth",
+        "token", "password", "passwd", "secret", "session", "sessionid",
+        "csrf", "apikey", "bearer", "credential", "credentials",
+    }
+)
+
+
+def _json_safe(value: Any, depth: int = 0) -> Any:
+    """Convert arbitrary maigret site/result values to JSON-safe data.
+
+    Unknown objects are dropped (None) rather than stringified: their repr
+    is noise and can embed memory addresses. Secrets are dropped by key.
+    """
+    if depth > 4:
+        return None
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, (list, tuple, set)):
+        return [_json_safe(item, depth + 1) for item in value]
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            tokens = {
+                token
+                for token in str(key).replace("-", "_").lower().split("_")
+                if token
+            }
+            if tokens & _SECRET_KEY_TOKENS:
+                continue
+            safe = _json_safe(item, depth + 1)
+            if safe is not None:
+                out[str(key)] = safe
+        return out
+    return None
 
 
 # maigret CheckError.type values that mean "a bot wall stopped us" —
@@ -224,6 +270,51 @@ class SearchProgress:
     is_cancelled: bool = False
 
 
+class _CountingLogger:
+    """Logger adapter that counts per-site issues instead of printing each.
+
+    Maigret logs one line per site (URL, 403, timeout). That is useful as a
+    count, not as 1,000 lines in the in-app terminal. Warnings/errors are
+    tallied and reported once at the end of the scan; per-site detail stays
+    at DEBUG for anyone running with verbose logs.
+    """
+
+    def __init__(self, name: str):
+        self._logger = logging.getLogger(name)
+        self.counts: dict[str, int] = {}
+
+    def __getattr__(self, item):
+        return getattr(self._logger, item)
+
+    def _count(self, message: object) -> None:
+        key = str(message).split(":")[0].strip()[:60] or "issue"
+        self.counts[key] = self.counts.get(key, 0) + 1
+
+    def debug(self, *args, **kwargs) -> None:
+        self._logger.debug(*args, **kwargs)
+
+    def info(self, *args, **kwargs) -> None:
+        # Per-site URLs stay available at DEBUG; normal scans keep only the
+        # summary so the in-app terminal is readable.
+        self._logger.debug(*args, **kwargs)
+
+    def warning(self, message: object = "", *args, **kwargs) -> None:
+        self._count(message)
+        self._logger.debug(message, *args, **kwargs)
+
+    def error(self, message: object = "", *args, **kwargs) -> None:
+        self._count(message)
+        self._logger.debug(message, *args, **kwargs)
+
+    def exception(self, message: object = "", *args, **kwargs) -> None:
+        self._logger.exception(message, *args, **kwargs)
+
+    def log(self, level: int, message: object = "", *args, **kwargs) -> None:
+        if level >= logging.WARNING:
+            self._count(message)
+        self._logger.log(level, message, *args, **kwargs)
+
+
 class _MaigretQueryNotify:
     """Custom Maigret query notify callback collecting results into reactive SearchProgress."""
 
@@ -234,16 +325,19 @@ class _MaigretQueryNotify:
         progress: SearchProgress | None = None,
         on_progress: Callable[[SearchProgress], None] | None = None,
         sites_lookup: dict[str, Any] | None = None,
+        target: str = "",
     ):
         self.total = total
         self.cancel_event = cancel_event
         self.progress = progress
         self.on_progress = on_progress
+        self.target = target
         # Site objects for protection metadata (bot-wall badges).
         self.sites_lookup = sites_lookup or {}
         self.last_update_time = time.monotonic()
         self.collector: list[SiteResult] = []
         self._enrich_requests = 0
+        self.issue_counts: dict[str, int] = {}
 
     def start(
         self, username: str = "", id_type: str = "username", *args, **kwargs
@@ -260,7 +354,6 @@ class _MaigretQueryNotify:
         )
 
         url_user = getattr(result, "site_url_user", "") or ""
-        url_main = ""
         site_name = getattr(result, "site_name", "Unknown")
         query_time = getattr(result, "query_time", None)
         context_str = getattr(result, "context", None)
@@ -277,12 +370,18 @@ class _MaigretQueryNotify:
         if error_type is not None and not isinstance(error_type, str):
             error_type = str(error_type)
         site_obj = self.sites_lookup.get(site_name)
+        url_main = (
+            getattr(site_obj, "url_main", "") or getattr(result, "url_main", "") or ""
+        )
         protection = (
             list(getattr(site_obj, "protection", []) or []) if site_obj else []
         )
         kw_status = getattr(result, "keyword_match_status", None)
         keyword_hit = getattr(kw_status, "name", "") == "KEYWORD_FOUND"
         badge = classify_error(error_type, protection)
+        target = self.target or (
+            getattr(self.progress, "username", "") if self.progress else ""
+        )
 
         status_str = (
             "Claimed"
@@ -293,6 +392,31 @@ class _MaigretQueryNotify:
                 else ("WAF" if badge == "bot" else "Error")
             )
         )
+
+        # Full site metadata is only meaningful for a claimed profile; copying
+        # every site's definition into every not-found row bloated history
+        # snapshots by ~10 MB per query. Failed rows keep the typed error and
+        # keyword evidence below.
+        extra: dict = {
+            "is_similar": bool(is_similar),
+        }
+        if getattr(result, "username", None):
+            extra["checked_username"] = result.username
+        keywords = list(getattr(result, "keywords", []) or [])
+        if keywords:
+            extra["keywords"] = keywords
+        if kw_status is not None:
+            extra["keyword_match_status"] = getattr(kw_status, "name", str(kw_status))
+        if err is not None:
+            extra["error"] = {
+                "type": getattr(err, "type", None),
+                "description": getattr(err, "desc", None)
+                or getattr(err, "description", None),
+            }
+        if status_str == "Claimed" and site_obj is not None:
+            extra.update(_json_safe(vars(site_obj)) or {})
+        if target:
+            extra["scanned_target"] = target
 
         sr = SiteResult(
             site_name=site_name,
@@ -309,6 +433,8 @@ class _MaigretQueryNotify:
             protection=protection,
             badge=badge,
             keyword_hit=keyword_hit,
+            extra={key: value for key, value in extra.items() if value is not None},
+            target=target,
         )
         self.collector.append(sr)
 
@@ -333,8 +459,20 @@ class _MaigretQueryNotify:
                     except Exception:
                         pass
 
+    def _note_issue(self, message: str) -> None:
+        key = str(message).split(":")[0].strip()[:60] or "issue"
+        self.issue_counts[key] = self.issue_counts.get(key, 0) + 1
+
     def finish(self, message: str | None = None, *args, **kwargs) -> None:
         logger.debug("Maigret search finished: %s", message)
+        if self.issue_counts:
+            summary = ", ".join(
+                f"{name} ×{count}"
+                for name, count in sorted(
+                    self.issue_counts.items(), key=lambda item: -item[1]
+                )[:6]
+            )
+            logger.info("Maigret check issues: %s", summary)
         if self._enrich_requests:
             # Deep-enrich visibility (owner rule): total mutation traffic
             # for this target, surfaced after every pass.
@@ -345,13 +483,14 @@ class _MaigretQueryNotify:
     def warning(
         self, message: str = "", symbol: str = "-", advice: Any = None, *args, **kwargs
     ) -> None:
-        logger.warning("Maigret warning: %s", message)
+        self._note_issue(message)
+        logger.debug("Maigret warning: %s", message)
 
     def info(self, message: str = "", symbol: str = "*", *args, **kwargs) -> None:
-        logger.info("Maigret info: %s", message)
+        logger.debug("Maigret info: %s", message)
 
     def success(self, message: str = "", symbol: str = "+", *args, **kwargs) -> None:
-        logger.info("Maigret success: %s", message)
+        logger.debug("Maigret success: %s", message)
 
     def enrich(
         self,
@@ -365,7 +504,8 @@ class _MaigretQueryNotify:
         logger.debug("Maigret enrich: %s", message)
 
     def error(self, message: str = "", *args, **kwargs) -> None:
-        logger.error("Maigret error: %s", message)
+        self._note_issue(message)
+        logger.debug("Maigret error: %s", message)
 
 
 def parse_usernames(raw: str) -> list[str]:
@@ -395,30 +535,23 @@ def parse_usernames(raw: str) -> list[str]:
     return unique
 
 
-# Recursive second-pass bounds — keep opt-in recursion mobile-friendly.
-# Username-type secondaries scan the first N of the user's own scope;
-# rare non-username types (vk_id, orcid, …) have a handful of sites each.
-RECURSIVE_TARGET_CAP = 20
-RECURSIVE_USERNAME_SITES = 500
-
-
 def _collect_recursive_targets(
     containers: dict[str, Any],
     db: Any,
     already: list[str],
-    cap: int = RECURSIVE_TARGET_CAP,
+    ignore_ids: tuple[str, ...] = (),
 ) -> dict[str, str]:
-    """Extract secondary scan targets ({id: id_type}) from primary passes.
+    """Extract every secondary scan target ({id: id_type}) from primary passes.
 
-    Mirrors maigret's own CLI recursion (extract_ids_from_results followed
-    by adding every discovered id to the worklist) but with hard safety
-    bounds: dedupe against everything already scanned and stop at `cap`.
-    Values come from output_container — populated only when
-    is_parsing_enabled (extract_info) is on.
+    Upstream parity: maigret's CLI adds every discovered id to the worklist,
+    so no artificial target cap exists here — dedupe against everything
+    already scanned is the only filter. Values come from output_container,
+    populated when is_parsing_enabled (extract_info) is on.
     """
     from maigret.maigret import extract_ids_from_results
 
     seen = {a.lower() for a in already}
+    ignored = {str(item).lower() for item in ignore_ids}
     discovered: dict[str, str] = {}
     for container in containers.values():
         if not container:
@@ -430,12 +563,10 @@ def _collect_recursive_targets(
             continue
         for new_id, id_type in found.items():
             key = str(new_id).lower()
-            if not key or key in seen:
+            if not key or key in seen or key in ignored:
                 continue
             seen.add(key)
             discovered[str(new_id)] = str(id_type)
-            if len(discovered) >= cap:
-                return discovered
     return discovered
 
 
@@ -457,6 +588,8 @@ def _run_maigret_worker_thread(
     cookies_path: str | None = None,
     i2p_proxy: str | None = None,
     check_domains: bool = False,
+    cloudflare_bypass: dict | None = None,
+    ignore_ids: tuple[str, ...] = (),
     after_primary: Callable[[str, Any], None] | None = None,
 ) -> SearchProgress | None:
     """Run Maigret scan inside an isolated background OS thread with its own event loop.
@@ -466,11 +599,12 @@ def _run_maigret_worker_thread(
     worker_loop = asyncio.new_event_loop()
     asyncio.set_event_loop(worker_loop)
 
-    last_prog: SearchProgress | None = None
     total_sites = len(sites_to_scan)
+    engine_log = _CountingLogger("maigret.scan")
 
     async def _runner():
-        nonlocal last_prog
+        from core.state import state as app_state
+
         n_primary = len(targets)
 
         # Layer-6 DNS pre-warm on the worker loop (never the main Flet loop):
@@ -492,24 +626,29 @@ def _run_maigret_worker_thread(
         # Per-target output containers, kept for the optional recursive
         # second pass (they carry ids_usernames/ids_links when parsing on).
         containers: dict[str, Any] = {}
+        # One visible result set for the whole session. Every primary target
+        # (comma/space lists, {?} variants) and every recursive discovery is
+        # merged into this object, so no target is ever dropped.
+        initial_targets = list(targets)
+        aggregate = SearchProgress(
+            username=initial_targets[0] if initial_targets else "",
+            total_sites=total_sites * max(1, len(initial_targets)),
+            is_running=True,
+        )
 
         for tgt in targets:
             if cancel_event.is_set():
                 break
 
-            progress = SearchProgress(
-                username=tgt,
-                total_sites=total_sites,
-                is_running=True,
-            )
-            on_progress_cb(progress)
+            on_progress_cb(aggregate)
 
             query_notify = _MaigretQueryNotify(
-                total=total_sites,
+                total=aggregate.total_sites,
                 cancel_event=cancel_event,
-                progress=progress,
+                progress=aggregate,
                 on_progress=on_progress_cb,
                 sites_lookup=sites_to_scan,
+                target=tgt,
             )
 
             output_container: dict[str, Any] = {}
@@ -519,7 +658,7 @@ def _run_maigret_worker_thread(
                 await maigret_search(
                     username=tgt,
                     site_dict=sites_to_scan,
-                    logger=logger,
+                    logger=engine_log,
                     query_notify=query_notify,
                     proxy=proxy,
                     timeout=timeout,
@@ -534,24 +673,22 @@ def _run_maigret_worker_thread(
                     cookies=cookies_path,
                     i2p_proxy=i2p_proxy,
                     check_domains=check_domains,
+                    cloudflare_bypass=cloudflare_bypass,
                 )
             except asyncio.CancelledError:
-                progress.is_cancelled = True
+                aggregate.is_cancelled = True
                 raise
             except Exception as exc:
                 logger.exception("Maigret search encountered an error: %s", exc)
                 raise
-            finally:
-                progress.is_running = False
 
-            on_progress_cb(progress)
-            last_prog = progress
+            on_progress_cb(aggregate)
             if after_primary and not cancel_event.is_set():
                 # Owner: history must register the moment the PRIMARY pass
                 # finishes — the recursive tail may run much longer and the
                 # final save (which upserts this entry) comes after it.
                 try:
-                    after_primary(tgt, progress)
+                    after_primary(tgt, aggregate)
                 except Exception:
                     logger.exception("Primary-completion hook failed for %s", tgt)
 
@@ -564,7 +701,17 @@ def _run_maigret_worker_thread(
             and containers
             and not cancel_event.is_set()
         ):
-            discovered = _collect_recursive_targets(containers, db, targets)
+            discovered = _collect_recursive_targets(
+                containers, db, targets, ignore_ids
+            )
+
+            # Report the outcome on the progress UI — an ON toggle that finds
+            # nothing should say so instead of looking dead.
+            app_state.recursive_targets = len(discovered)
+            app_state.recursive_new_ids = tuple(discovered)
+            app_state.recursive_found = 0
+            app_state.recursive_errors = 0
+            app_state.recursive_current = ""
             if discovered:
                 logger.info(
                     "Recursive search: %d secondary target(s): %s",
@@ -581,20 +728,15 @@ def _run_maigret_worker_thread(
                 if cancel_event.is_set():
                     break
                 if id_type == "username":
-                    # Rank-ordered slice of the user's own scope — bounded
-                    # even when the primary scan is "All 5.2k".
-                    sites2: dict[str, Any] = dict(
-                        list(sites_to_scan.items())[:RECURSIVE_USERNAME_SITES]
-                    )
+                    # Same scope the user chose for the primary pass — no
+                    # hidden secondary slice.
+                    sites2: dict[str, Any] = dict(sites_to_scan)
                 else:
                     try:
-                        from core.state import state as app_state
-
                         sites2 = db.ranked_sites_dict(
-                            top=9223372036854775807,
                             disabled=app_state.ignore_exclusions,
                             excluded_tags=(
-                                [] if app_state.nsfw_enabled else ["nsfw"]
+                                [] if app_state.nsfw_enabled else ["porn"]
                             ),
                             id_type=id_type,
                         )
@@ -619,12 +761,15 @@ def _run_maigret_worker_thread(
                     total_sites=len(sites2),
                     is_running=True,
                 )
-                on_progress_cb(progress2)
+                # The primary progress stays on screen; the note says what
+                # the recursive pass is doing right now.
+                app_state.recursive_current = new_id
+                on_progress_cb(aggregate)
                 notify2 = _MaigretQueryNotify(
                     total=len(sites2),
                     cancel_event=cancel_event,
                     progress=progress2,
-                    on_progress=on_progress_cb,
+                    on_progress=None,
                     sites_lookup=sites2,
                 )
                 container2: dict[str, Any] = {}
@@ -633,7 +778,7 @@ def _run_maigret_worker_thread(
                     await maigret_search(
                         username=new_id,
                         site_dict=sites2,
-                        logger=logger,
+                        logger=engine_log,
                         query_notify=notify2,
                         proxy=proxy,
                         timeout=timeout,
@@ -649,6 +794,7 @@ def _run_maigret_worker_thread(
                         cookies=cookies_path,
                         i2p_proxy=i2p_proxy,
                         check_domains=check_domains,
+                        cloudflare_bypass=cloudflare_bypass,
                     )
                 except asyncio.CancelledError:
                     progress2.is_cancelled = True
@@ -661,18 +807,39 @@ def _run_maigret_worker_thread(
                     )
                 finally:
                     progress2.is_running = False
-                on_progress_cb(progress2)
-                last_prog = progress2
+                # Merge the discoveries into the visible result set instead
+                # of swapping the Results screen to the secondary target.
+                if progress2.found:
+                    for found_row in progress2.found:
+                        found_row.target = new_id
+                    aggregate.found.extend(progress2.found)
+                    app_state.recursive_found += len(progress2.found)
+                app_state.recursive_errors += len(progress2.errors)
+                on_progress_cb(aggregate)
+                app_state.recursive_current = ""
 
         # Terminal-grade completion trail (owner diagnoses from device logs):
         # one line when the WHOLE pipeline (primary + recursive tail) ends.
+        if engine_log.counts:
+            issue_summary = ", ".join(
+                f"{name} ×{count}"
+                for name, count in sorted(
+                    engine_log.counts.items(), key=lambda item: -item[1]
+                )[:6]
+            )
+            logger.info("Maigret check issues: %s", issue_summary)
+        aggregate.is_running = False
+        if cancel_event.is_set():
+            aggregate.is_cancelled = True
         logger.info(
-            "Scan worker finished: %d primary target(s), recursive=%s, %d total target(s)",
+            "Scan worker finished: %d primary target(s), recursive=%s, "
+            "%d total target(s), %d discovered profile(s)",
             n_primary,
             "on" if recursive else "off",
             len(targets),
+            app_state.recursive_found if recursive else 0,
         )
-        return last_prog
+        return aggregate
 
     try:
         return worker_loop.run_until_complete(_runner())
@@ -689,7 +856,7 @@ def _run_maigret_worker_thread(
 
 
 class SherlockService:
-    """Runs high-performance username OSINT searches powered by Maigret across 5,200+ sites."""
+    """Runs high-performance username OSINT searches powered by the live Maigret database."""
 
     def __init__(self):
         self._cancel_event = asyncio.Event()
@@ -757,18 +924,50 @@ class SherlockService:
             self._db = await asyncio.to_thread(_load_db)
 
             # Build sites dict according to NSFW & exclusion settings and scan depth
-            excluded_tags = [] if state.nsfw_enabled else ["nsfw"]
-            top_limit = (
-                500
-                if state.scan_depth == "500"
-                else (1000 if state.scan_depth == "1000" else 9223372036854775807)
+            from core.constants import depth_limit
+
+            # Maigret has no `nsfw` tag. Its adult tag is `porn` (33 sites in
+            # 0.6.7), so that is the only honest thing to filter.
+            excluded_tags = [] if state.nsfw_enabled else ["porn"]
+            include_tags = [
+                tag for tag in (getattr(state, "include_tags", None) or []) if tag
+            ]
+            user_excluded = [
+                tag for tag in (getattr(state, "exclude_tags", None) or []) if tag
+            ]
+            excluded_tags.extend(
+                tag for tag in user_excluded if tag.lower() not in {
+                    existing.lower() for existing in excluded_tags
+                }
             )
-            sites_dict = self._db.ranked_sites_dict(
-                top=top_limit,
-                disabled=state.ignore_exclusions,
-                excluded_tags=excluded_tags,
-                id_type="username",
-            )
+
+            # Adult census over the sites a username scan can actually reach
+            # (enabled, username-typed), not every porn-tagged DB entry.
+            try:
+                adult_sites = self._db.ranked_sites_dict(
+                    disabled=state.ignore_exclusions,
+                    excluded_tags=user_excluded,
+                    tags=["porn"],
+                    id_type="username",
+                )
+                state.adult_sites_total = len(adult_sites)
+            except Exception as exc:
+                logger.warning("Adult tag census failed: %s", exc)
+                state.adult_sites_total = 0
+
+            top_limit = depth_limit(state.scan_depth)
+            ranking_args = {
+                "disabled": state.ignore_exclusions,
+                "excluded_tags": excluded_tags,
+                "id_type": "username",
+            }
+            if include_tags:
+                ranking_args["tags"] = include_tags
+            # `None` = the whole loaded database: use maigret's own default
+            # (no sentinel literal) instead of a huge top value.
+            if top_limit is not None:
+                ranking_args["top"] = top_limit
+            sites_dict = self._db.ranked_sites_dict(**ranking_args)
             # P3-6: drop sites the sampled DB-health panel flagged on the
             # last run (persisted by the controller, cleared by a healthy run).
             unhealthy = {
@@ -793,6 +992,21 @@ class SherlockService:
             state.sites_tags_map = {
                 k: list(getattr(v, "tags", [])) for k, v in sites_dict.items()
             }
+            # Ranked top slice for the "Top-ranked" preset — derived from the
+            # live ordering, never a hardcoded list of site names and never
+            # truncated to an arbitrary count.
+            state.sites_popular = list(sites_dict)
+            # Full tag census: Sites chips are generated from the database
+            # itself (categories, niches and country codes alike).
+            tag_counts: dict[str, int] = {}
+            for site_obj in sites_dict.values():
+                for tag in getattr(site_obj, "tags", []) or []:
+                    key = str(tag).strip()
+                    if key:
+                        tag_counts[key] = tag_counts.get(key, 0) + 1
+            state.sites_all_tags = sorted(
+                tag_counts.items(), key=lambda item: (-item[1], item[0].lower())
+            )
             state.sites_version += 1
 
             # Layer-5 cache: inverted tag -> names index so SitesScreen chip
@@ -827,6 +1041,18 @@ class SherlockService:
         from core.state import state
 
         targets = parse_usernames(username)
+        ignored = {str(item).lower() for item in (getattr(state, "ignore_ids", None) or [])}
+        if ignored:
+            targets = [t for t in targets if t.lower() not in ignored]
+        if getattr(state, "permute_usernames", False) and len(targets) > 1:
+            # Maigret --permute (strict): combinations of the supplied names.
+            from maigret.permutator import Permute
+
+            targets = list(
+                Permute(
+                    dict.fromkeys(targets, "username")
+                ).gather(method="strict")
+            )
         state.search_targets = targets
         state.target_results = {}
         if not targets:
@@ -877,6 +1103,22 @@ class SherlockService:
         i2p_proxy = (getattr(state, "i2p_proxy", "") or "").strip() or None
         # Domain checks use aiodns — dead on Android (/etc/resolv.conf).
         check_domains = bool(getattr(state, "check_domains", False)) and not is_mobile
+        cf_url = (getattr(state, "cloudflare_bypass_url", "") or "").strip()
+        cloudflare_bypass = (
+            {
+                "trigger_protection": [
+                    "cf_js_challenge",
+                    "cf_firewall",
+                    "webgate",
+                ],
+                "modules": [
+                    {"name": "flaresolverr", "method": "json_api", "url": cf_url}
+                ],
+                "session_prefix": "sherlock",
+            }
+            if cf_url
+            else None
+        )
 
         # Bridge the worker-thread primary-completion hook to the caller's
         # (query, found, total) signature — main saves history through it.
@@ -904,6 +1146,8 @@ class SherlockService:
             cookies_path=cookies_path,
             i2p_proxy=i2p_proxy,
             check_domains=check_domains,
+            cloudflare_bypass=cloudflare_bypass,
+            ignore_ids=tuple(ignored),
             after_primary=_after_primary if after_primary else None,
         )
 
@@ -920,12 +1164,79 @@ class SherlockService:
 
         return res or SearchProgress(username=username, total_sites=total_sites)
 
-    async def run_db_health(self, sample_size: int = 25) -> dict:
-        """Sampled DB health (P3-6): probe N random enabled sites off-scan.
+    async def update_database(self) -> dict:
+        """Download Maigret's latest site database and verify its signature.
 
-        Never auto-disables (auto_disable=False): results come back for the
-        controller to surface (snackbar + terminal log) and persist as an
-        exclusion hint consumed by load_sites().
+        Uses the shared proxy-aware client, checks the published SHA-256,
+        writes `synced_data.json` atomically, then reloads the DB (the
+        compiled cache re-keys on the new source hash).
+        """
+        import hashlib
+
+        from services.http_client import get_client
+        from services.storage_service import get_storage_dir
+
+        meta_url = (
+            "https://raw.githubusercontent.com/soxoj/maigret/main/"
+            "maigret/resources/db_meta.json"
+        )
+        try:
+            client = get_client()
+            meta_resp = await client.get(meta_url, timeout=30.0)
+            meta_resp.raise_for_status()
+            meta = meta_resp.json()
+            data_url = meta.get("data_url")
+            expected = meta.get("data_sha256")
+            if not data_url or not expected:
+                return {"error": "database metadata is incomplete"}
+
+            data_resp = await client.get(data_url, timeout=180.0)
+            data_resp.raise_for_status()
+            raw = data_resp.content
+            actual = hashlib.sha256(raw).hexdigest()
+            if actual != expected:
+                logger.error(
+                    "Database signature mismatch: expected %s, got %s",
+                    expected,
+                    actual,
+                )
+                return {"error": "database signature mismatch — download rejected"}
+
+            dest = get_storage_dir() / "synced_data.json"
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dest.with_suffix(".tmp")
+            tmp.write_bytes(raw)
+            tmp.replace(dest)
+            logger.info(
+                "Site database updated: %s sites (%s)",
+                meta.get("sites_count", "?"),
+                meta.get("updated_at", "unknown date"),
+            )
+            await self.load_sites(force=True)
+            return {
+                "updated": True,
+                "sites": int(meta.get("sites_count", 0) or 0),
+                "updated_at": str(meta.get("updated_at", "")),
+                "sites_total": self._total_sites,
+            }
+        except Exception as exc:
+            logger.exception("Database update failed")
+            return {"error": str(exc)}
+
+    async def database_stats(self) -> str:
+        """Maigret's own site-database statistics as Markdown."""
+        if self._db is None:
+            await self.load_sites()
+        if self._db is None:
+            return ""
+        return await asyncio.to_thread(self._db.get_db_stats, True)
+
+    async def run_db_health(self, sample_size: int | None = 25) -> dict:
+        """Database health probe for N random enabled sites, or the whole DB.
+
+        ``None`` probes every enabled site (slow, user-initiated). Never
+        auto-disables: results come back for the controller to surface and
+        persist as an exclusion hint consumed by load_sites().
         """
         if not _MAIGRET_AVAILABLE:
             return {"error": "maigret unavailable"}
@@ -949,7 +1260,10 @@ class SherlockService:
             ]
             if not candidates:
                 return {"error": "no enabled sites to check"}
-            sample = _random.sample(candidates, min(sample_size, len(candidates)))
+            if sample_size is None or sample_size >= len(candidates):
+                sample = list(candidates)
+            else:
+                sample = _random.sample(candidates, sample_size)
             site_data = {s.name: s for s in sample}
             logger.info(
                 "DB health: probing %d/%d sites...", len(site_data), len(candidates)
@@ -963,17 +1277,28 @@ class SherlockService:
                 no_progressbar=True,
                 dns_resolver="threaded",
                 proxy=(getattr(state, "proxy_url", "") or "") or None,
+                cookies=(getattr(state, "cookies_path", "") or "") or None,
             )
             results = res.get("results", []) if isinstance(res, dict) else []
             flagged = [r for r in results if r.get("issues")]
             summary = {
                 "sample": len(site_data),
+                "total": len(candidates),
                 "ok": len(site_data) - len(flagged),
                 "flagged": len(flagged),
                 "unhealthy": [r.get("site_name", "?") for r in flagged],
                 "details": [
-                    f"{r.get('site_name', '?')}: {'; '.join(r.get('issues') or [])}"
+                    {
+                        "site": r.get("site_name", "?"),
+                        "issues": list(r.get("issues") or []),
+                        "recommendations": list(r.get("recommendations") or []),
+                    }
                     for r in flagged
+                ],
+                "recommendations": [
+                    f"{r.get('site_name', '?')}: {rec}"
+                    for r in flagged
+                    for rec in (r.get("recommendations") or [])
                 ],
             }
             logger.info(
@@ -1002,10 +1327,7 @@ class SherlockService:
 
         from core.state import state
 
-        for tgt in state.target_results:
-            prog = state.target_results[tgt]
+        for prog in state.target_results.values():
             if prog.is_running:
-                prog.is_running = False
-                prog.is_cancelled = True
                 prog.is_running = False
                 prog.is_cancelled = True

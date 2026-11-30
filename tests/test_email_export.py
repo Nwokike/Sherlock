@@ -128,23 +128,22 @@ class TestV2ExtrasRendering:
             },
         )
         texts = self._texts(card)
-        assert any("Display Name: Gravatar User" in t for t in texts)
-        assert any("Bio: hello world" in t for t in texts)
-        assert any("Verified Accounts: 2 linked" in t for t in texts)
-        assert not any("Timezone" in t for t in texts)
-        assert not any("Contact Info" in t for t in texts)
+        # Name and bio come through the dynamic model; every extra field is
+        # available in the dossier rather than a fixed six-line list.
+        assert any("Gravatar User" in t for t in texts)
+        assert any("hello world" in t for t in texts)
+        assert any("full dossier" in t for t in texts)
         from tests.flet_tree import walk
 
         assert any(c.__class__.__name__ == "Image" for c in walk(card))
 
-    def test_extra_cap_six_lines(self):
+    def test_no_fixed_extra_cap(self):
         from components.result_card import ResultCard
 
         extras = {f"field_{i}": f"value{i}" for i in range(10)}
         card = ResultCard(
             site_name="X", status="Available", others={"extra": extras}
         )
-        rendered = [
-            t for t in self._texts(card) if t.startswith("Field ")
-        ]
-        assert len(rendered) == 6
+        texts = self._texts(card)
+        # Ten extra fields are counted, not silently cut to six.
+        assert any("10 fields" in t for t in texts)

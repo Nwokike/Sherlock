@@ -1,6 +1,6 @@
 """AdMob service — banner and interstitial ads with UMP consent.
 
-Registration model (verified against flet 0.86.5 source):
+Registration model (verified against the installed Flet source):
 - ``InterstitialAd`` and ``ConsentManager`` are ``ft.Service`` objects.
   They self-register with the page's ServiceRegistry at construction time,
   but ONLY when a page context is active (``Service.init()`` suppresses the
@@ -77,11 +77,11 @@ class AdService:
     async def gather_consent(self):
         """Run UMP consent flow. Only shows UI in regulated regions (EEA/UK)."""
         if not _HAS_ADS:
-            logger.info("AdService: flet_ads not available — ads disabled this build")
+            logger.debug("AdService: flet_ads not available — ads disabled this build")
             self._can_request_ads = False
             return
         if not self._is_mobile():
-            logger.info("AdService: non-mobile platform — consent flow skipped")
+            logger.debug("AdService: non-mobile platform — consent flow skipped")
             self._can_request_ads = True
             return
         try:
@@ -100,7 +100,7 @@ class AdService:
                 self._privacy_options_required = (
                     status == fta.PrivacyOptionsRequirementStatus.REQUIRED
                 )
-                logger.info(
+                logger.debug(
                     "AdService: consent status=%s can_request_ads=%s",
                     status,
                     self._can_request_ads,
@@ -141,14 +141,14 @@ class AdService:
             logger.warning("AdService: privacy options status check failed: %s", e)
             return f"error:{e}"
         if status != fta.PrivacyOptionsRequirementStatus.REQUIRED:
-            logger.info(
+            logger.debug(
                 "AdService: privacy options form not required (status=%s)", status
             )
             return "not_required"
         try:
             await self._consent_manager.show_privacy_options_form()
             self._can_request_ads = await self._consent_manager.can_request_ads()
-            logger.info(
+            logger.debug(
                 "AdService: privacy options form shown, can_request_ads=%s",
                 self._can_request_ads,
             )
@@ -163,13 +163,13 @@ class AdService:
         """Pre-load an interstitial ad for later display."""
         self._on_close = on_close
         if self._is_shutting_down:
-            logger.info("AdService: preload skipped — shutting down")
+            logger.debug("AdService: preload skipped — shutting down")
             return
         if not _HAS_ADS or not self._is_mobile():
-            logger.info("AdService: preload skipped — flet_ads missing or non-mobile")
+            logger.debug("AdService: preload skipped — flet_ads missing or non-mobile")
             return
         if not self._can_request_ads:
-            logger.info("AdService: preload skipped — consent gate closed")
+            logger.debug("AdService: preload skipped — consent gate closed")
             return
         try:
             ad = fta.InterstitialAd(
@@ -203,7 +203,7 @@ class AdService:
         self-loading instance (the same proven pattern as spaninsight's
         fallback path). Returns True when a show was triggered."""
         if not _HAS_ADS or not self._is_mobile() or not self._can_request_ads:
-            logger.info(
+            logger.debug(
                 "AdService: interstitial skipped — ads unavailable or consent gate closed"
             )
             return False
@@ -215,7 +215,7 @@ class AdService:
             self._shown_interstitial = ad_to_show
             try:
                 await ad_to_show.show()
-                logger.info("InterstitialAd shown (preloaded instance)")
+                logger.debug("InterstitialAd shown (preloaded instance)")
                 return True
             except Exception as e:
                 logger.warning("AdService: preloaded interstitial show failed: %s", e)
@@ -236,7 +236,7 @@ class AdService:
 
             async def _show(e):
                 await e.control.show()
-                logger.info("InterstitialAd shown (fresh instance)")
+                logger.debug("InterstitialAd shown (fresh instance)")
 
             ad = fta.InterstitialAd(
                 unit_id=self.interstitial_id,

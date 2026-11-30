@@ -47,6 +47,29 @@ def get_temp_dir() -> Path:
     return project_root / ".flet" / "storage" / "temp"
 
 
+_shared: StorageService | None = None
+
+
+def get_storage(page: ft.Page | None = None) -> StorageService:
+    """Return the one shared storage instance for this process.
+
+    Screens used to construct their own `StorageService`, each loading the
+    whole `storage.json` at construction and writing the whole dict back —
+    two instances could overwrite each other's keys. One shared instance
+    (the controller's) keeps every writer on the same snapshot.
+    """
+    global _shared
+    if _shared is None:
+        _shared = StorageService(page)
+    return _shared
+
+
+def reset_shared_storage() -> None:
+    """Drop the shared instance (tests only)."""
+    global _shared
+    _shared = None
+
+
 class StorageService:
     def __init__(self, page: ft.Page | None = None, data_dir: Path | str | None = None):
         self._page = page
@@ -176,9 +199,8 @@ def load_history_entries(raw: str | None) -> list[dict]:
 
 
 def encode_history_entries(entries: list[dict], new_entry: dict | None = None) -> str:
-    """Encode history as oldest-first JSON for storage. Keeps last 50."""
+    """Encode history as oldest-first JSON for storage — nothing is dropped."""
     out = list(entries)
     if new_entry is not None:
         out.append(new_entry)
-        out = out[-50:]
     return json.dumps(out)

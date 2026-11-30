@@ -1,23 +1,31 @@
 [project]
 name = "sherlock"
-version = "2.2.0"
-description = "Sherlock: Hunt down social media accounts by username across 5,200+ networks."
+version = "2.3.0"
+description = "Sherlock: Hunt down social media accounts by username across thousands of networks."
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
-    "flet>=1.0.1",
-    "flet-ads>=1.0.1",
-    "flet-local-auth>=1.0.1",
+    "flet>=1.1.4",
+    "flet-ads>=1.1.4",
     "holehe-v2>=1.0.3",
-    "httpx[http2,socks]>=0.28.1",
-    "maigret>=0.6.6",
-    "socid-extractor>=0.1.1",
+    "httpx[http2,socks]>=0.29.0",
+    "maigret>=0.6.7",
+    "socid-extractor>=0.1.2",
+    # Imported directly by services/ — declared so a maigret change cannot
+    # silently remove them from the artifact.
+    "anyio>=4.15.1",
+    "jinja2>=3.1.6",
+    "networkx>=2.8.8",
+    "psutil>=7.2.2",
+    "pycountry>=26.2.16",
+    "reportlab>=5.0.1",
+    "xmind>=1.2.0",
 ]
 
 [tool.flet]
 org = "ng.kiri"
 product = "Sherlock"
-build_number = 12
+build_number = 13
 
 [tool.flet.app]
 path = "src"
@@ -43,7 +51,6 @@ requestLegacyExternalStorage = "true"
 "android.permission.INTERNET" = true
 "android.permission.ACCESS_NETWORK_STATE" = true
 "android.permission.WAKE_LOCK" = true
-"android.permission.USE_BIOMETRIC" = true
 
 [tool.flet.android.feature]
 "android.software.leanback" = false
@@ -72,9 +79,9 @@ filterwarnings = [
 
 [dependency-groups]
 dev = [
-    "pytest>=9.1.1",
-    "pytest-timeout>=2.4",
-    "ruff>=0.15.14",
+    "pytest>=9.2.0",
+    "pytest-timeout>=2.4.0",
+    "ruff>=0.17.6",
 ]
 
 [tool.ruff.lint]

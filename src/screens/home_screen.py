@@ -18,11 +18,13 @@ from components.targets_card import TargetsCard
 from core import tokens
 from core.constants import (
     APP_NAME,
+    EMAIL_FINGERPRINTS,
     ERR_INVALID_EMAIL,
     MODE_EMAIL,
     MODE_USERNAME,
     MSG_OFFLINE,
     MSG_SEARCH_OFFLINE,
+    STORAGE_EMAIL_FINGERPRINT,
     STORAGE_EMAIL_TIMEOUT,
     STORAGE_EXCLUSIONS,
     STORAGE_HISTORY,
@@ -32,9 +34,9 @@ from core.constants import (
     STORAGE_SCAN_DEPTH,
     STORAGE_SEARCH_MODE,
     STORAGE_TIMEOUT,
-    STORAGE_USE_CURL_CFFI,
 )
 from core.notify import show_snack
+from core.platform_services import clipboard, haptic
 from core.theme import (
     AppColors,
     AppStyles,
@@ -50,59 +52,82 @@ logger = logging.getLogger("HomeScreen")
 
 # ── Feature cards data ─────────────────────────────────────────────────
 
-_FEATURES_USERNAME = [
-    {
-        "icon": ft.Icons.PERSON_SEARCH_ROUNDED,
-        "title": "Hunt Across 5,200+ Networks",
-        "desc": "Scan GitHub, X, Instagram, TikTok, Reddit, Spotify, and more — simultaneously.",
-        "color": AppColors.PRIMARY,
-    },
-    {
-        "icon": ft.Icons.SPEED_ROUNDED,
-        "title": "Ultra-Fast Offline Scans",
-        "desc": "Scan from the local offline database — no site-list download first. A connection is still needed to reach each site.",
-        "color": AppColors.PRIMARY_DARK,
-    },
-    {
-        "icon": ft.Icons.DOWNLOAD_ROUNDED,
-        "title": "Premium Data Exports",
-        "desc": "Export reports as PDF dossiers, XMind mind maps, CSV/JSON, or Text lists.",
-        "color": AppColors.PRIMARY_LIGHT,
-    },
-]
+def _features_username(total: int) -> list[dict]:
+    return [
+        {
+            "icon": ft.Icons.PERSON_SEARCH_ROUNDED,
+            "title": (
+                f"Hunt Across {total:,} Networks"
+                if total
+                else "Hunt Across Social Networks"
+            ),
+            "desc": "Scan GitHub, X, Instagram, TikTok, Reddit, Spotify, and more — simultaneously.",
+            "color": AppColors.PRIMARY,
+        },
+        {
+            "icon": ft.Icons.SPEED_ROUNDED,
+            "title": "Ultra-Fast Offline Scans",
+            "desc": "Scan from the local offline database — no site-list download first. A connection is still needed to reach each site.",
+            "color": AppColors.PRIMARY_DARK,
+        },
+        {
+            "icon": ft.Icons.DOWNLOAD_ROUNDED,
+            "title": "Premium Data Exports",
+            "desc": "Export reports as PDF dossiers, XMind mind maps, CSV/JSON, or Text lists.",
+            "color": AppColors.PRIMARY_LIGHT,
+        },
+    ]
 
-_FEATURES_EMAIL = [
-    {
-        "icon": ft.Icons.ALTERNATE_EMAIL_ROUNDED,
-        "title": "Check 120+ Platforms",
-        "desc": "Discover where an email is registered — social media, shopping, forums, CRM, and more.",
-        "color": AppColors.PRIMARY,
-    },
-    {
-        "icon": ft.Icons.SECURITY_ROUNDED,
-        "title": "Recovery Data & Leaked Hints",
-        "desc": "Uncover masked recovery emails, phone numbers, full names, and account creation dates.",
-        "color": AppColors.PRIMARY_DARK,
-    },
-    {
-        "icon": ft.Icons.CATEGORY_ROUNDED,
-        "title": "23 Categories Covered",
-        "desc": "Social media, mail providers, programming, music, shopping, forums, jobs, and more.",
-        "color": AppColors.PRIMARY_LIGHT,
-    },
-]
 
-_STEPS_USERNAME = [
-    ("1", "Enter", "Type a username to hunt across social networks"),
-    ("2", "Scan", "Sherlock checks 5,200+ platforms simultaneously"),
-    ("3", "Done", "View results, export reports, or open profiles in browser"),
-]
+def _features_email(total: int) -> list[dict]:
+    return [
+        {
+            "icon": ft.Icons.ALTERNATE_EMAIL_ROUNDED,
+            "title": (
+                f"Check {total:,} Platforms" if total else "Check Every Platform"
+            ),
+            "desc": "Discover where an email is registered — social media, shopping, forums, CRM, and more.",
+            "color": AppColors.PRIMARY,
+        },
+        {
+            "icon": ft.Icons.SECURITY_ROUNDED,
+            "title": "Recovery Data & Leaked Hints",
+            "desc": "Uncover masked recovery emails, phone numbers, full names, and account creation dates.",
+            "color": AppColors.PRIMARY_DARK,
+        },
+        {
+            "icon": ft.Icons.CATEGORY_ROUNDED,
+            "title": "All Network Categories",
+            "desc": "Social media, mail providers, programming, music, shopping, forums, jobs, and more.",
+            "color": AppColors.PRIMARY_LIGHT,
+        },
+    ]
 
-_STEPS_EMAIL = [
-    ("1", "Enter", "Type an email address to investigate"),
-    ("2", "Scan", "Checks 120+ platforms for registrations"),
-    ("3", "Done", "View where the email is used, recovery hints, and more"),
-]
+
+def _steps_username(total: int) -> list[tuple[str, str, str]]:
+    scan = (
+        f"Sherlock checks {total:,} platforms simultaneously"
+        if total
+        else "Sherlock checks every platform simultaneously"
+    )
+    return [
+        ("1", "Enter", "Type a username to hunt across social networks"),
+        ("2", "Scan", scan),
+        ("3", "Done", "View results, export reports, or open profiles in browser"),
+    ]
+
+
+def _steps_email(total: int) -> list[tuple[str, str, str]]:
+    scan = (
+        f"Checks {total:,} platforms for registrations"
+        if total
+        else "Checks every platform for registrations"
+    )
+    return [
+        ("1", "Enter", "Type an email address to investigate"),
+        ("2", "Scan", scan),
+        ("3", "Done", "View where the email is used, recovery hints, and more"),
+    ]
 
 
 # ── Compact components ─────────────────────────────────────────────────
@@ -342,9 +367,9 @@ def HomeScreen(banner: Control | None = None) -> Control:
 
         async def _save():
             try:
-                from services.storage_service import StorageService
+                from services.storage_service import get_storage
 
-                storage = StorageService(_get_page())
+                storage = get_storage(_get_page())
                 await storage.set(STORAGE_SEARCH_MODE, new_mode)
             except Exception:
                 pass
@@ -354,7 +379,9 @@ def HomeScreen(banner: Control | None = None) -> Control:
     # ── Quick Setting Toggles ──
 
     def _cycle_scan_depth(e):
-        depths = ["all", "1000", "500"]
+        from core.constants import SCAN_DEPTHS
+
+        depths = [key for key, _limit in SCAN_DEPTHS]
         curr = state.scan_depth or "all"
         next_val = (
             depths[(depths.index(curr) + 1) % len(depths)] if curr in depths else "all"
@@ -364,9 +391,9 @@ def HomeScreen(banner: Control | None = None) -> Control:
 
         async def _save():
             try:
-                from services.storage_service import StorageService
+                from services.storage_service import get_storage
 
-                storage = StorageService(_get_page())
+                storage = get_storage(_get_page())
                 await storage.set(STORAGE_SCAN_DEPTH, next_val)
                 if controller.refresh_sites:
                     await controller.refresh_sites()
@@ -388,9 +415,9 @@ def HomeScreen(banner: Control | None = None) -> Control:
 
         async def _save():
             try:
-                from services.storage_service import StorageService
+                from services.storage_service import get_storage
 
-                storage = StorageService(_get_page())
+                storage = get_storage(_get_page())
                 await storage.set(STORAGE_TIMEOUT, str(next_val))
             except Exception:
                 pass
@@ -399,14 +426,23 @@ def HomeScreen(banner: Control | None = None) -> Control:
 
     def _toggle_recursive_search(e):
         new_val = not getattr(state, "recursive_search", False)
+        if new_val and not (state.extract_info or state.deep_enrich):
+            from core.notify import show_snack
+
+            show_snack(
+                _get_page(),
+                "Recursive search needs Parse or Deep Enrichment — enable one first.",
+                bgcolor=AppColors.WARNING,
+            )
+            return
         state.recursive_search = new_val
         state.progress_version += 1
 
         async def _save():
             try:
-                from services.storage_service import StorageService
+                from services.storage_service import get_storage
 
-                storage = StorageService(_get_page())
+                storage = get_storage(_get_page())
                 await storage.set(
                     STORAGE_RECURSIVE_SEARCH, "true" if new_val else "false"
                 )
@@ -418,14 +454,13 @@ def HomeScreen(banner: Control | None = None) -> Control:
     def _toggle_nsfw(e):
         new_val = not state.nsfw_enabled
         state.nsfw_enabled = new_val
-        state.safe_search = not new_val
         state.progress_version += 1
 
         async def _save():
             try:
-                from services.storage_service import StorageService
+                from services.storage_service import get_storage
 
-                storage = StorageService(_get_page())
+                storage = get_storage(_get_page())
                 await storage.set(STORAGE_NSFW, "true" if new_val else "false")
                 if controller.refresh_sites:
                     await controller.refresh_sites()
@@ -441,9 +476,9 @@ def HomeScreen(banner: Control | None = None) -> Control:
 
         async def _save():
             try:
-                from services.storage_service import StorageService
+                from services.storage_service import get_storage
 
-                storage = StorageService(_get_page())
+                storage = get_storage(_get_page())
                 await storage.set(STORAGE_EXCLUSIONS, "true" if new_val else "false")
                 if controller.refresh_sites:
                     await controller.refresh_sites()
@@ -465,9 +500,9 @@ def HomeScreen(banner: Control | None = None) -> Control:
 
         async def _save():
             try:
-                from services.storage_service import StorageService
+                from services.storage_service import get_storage
 
-                storage = StorageService(_get_page())
+                storage = get_storage(_get_page())
                 await storage.set(STORAGE_EMAIL_TIMEOUT, str(next_val))
             except Exception:
                 pass
@@ -481,9 +516,9 @@ def HomeScreen(banner: Control | None = None) -> Control:
 
         async def _save():
             try:
-                from services.storage_service import StorageService
+                from services.storage_service import get_storage
 
-                storage = StorageService(_get_page())
+                storage = get_storage(_get_page())
                 await storage.set(
                     STORAGE_NO_PASSWORD_RECOVERY, "true" if new_val else "false"
                 )
@@ -492,17 +527,19 @@ def HomeScreen(banner: Control | None = None) -> Control:
 
         asyncio.create_task(_save())
 
-    def _toggle_use_curl_cffi(e):
-        new_val = not getattr(state, "use_curl_cffi", True)
-        state.use_curl_cffi = new_val
+    def _cycle_email_fingerprint(e):
+        keys = [key for key, _label in EMAIL_FINGERPRINTS]
+        current = getattr(state, "email_fingerprint", "auto")
+        next_value = keys[(keys.index(current) + 1) % len(keys)] if current in keys else keys[0]
+        state.email_fingerprint = next_value
         state.progress_version += 1
 
         async def _save():
             try:
-                from services.storage_service import StorageService
+                from services.storage_service import get_storage
 
-                storage = StorageService(_get_page())
-                await storage.set(STORAGE_USE_CURL_CFFI, "true" if new_val else "false")
+                storage = get_storage(_get_page())
+                await storage.set(STORAGE_EMAIL_FINGERPRINT, next_value)
             except Exception:
                 pass
 
@@ -516,7 +553,7 @@ def HomeScreen(banner: Control | None = None) -> Control:
             return
 
         try:
-            asyncio.create_task(ft.HapticFeedback().medium_impact())
+            asyncio.create_task(haptic().medium_impact())
         except Exception:
             pass
 
@@ -565,8 +602,8 @@ def HomeScreen(banner: Control | None = None) -> Control:
     def _on_paste(e):
         async def _paste():
             try:
-                clipboard = ft.Clipboard()
-                text = await clipboard.get()
+                cb = clipboard()
+                text = await cb.get()
                 if text:
                     value = text.strip()
                     set_search_query(value)
@@ -604,19 +641,17 @@ def HomeScreen(banner: Control | None = None) -> Control:
     def _load_history():
         async def _fetch():
             try:
-                from services.storage_service import (
-                    StorageService,
-                    load_history_entries,
-                )
+                from services.storage_service import get_storage, load_history_entries
 
-                storage = StorageService(_get_page())
+                storage = get_storage(_get_page())
                 raw = await storage.get(STORAGE_HISTORY)
                 entries = load_history_entries(raw)
-                if entries:
-                    state.history.clear()
+                if entries and not state.history:
+                    # Only hydrate an empty list: a search finishing during
+                    # the read must not be wiped by a stale snapshot.
                     state.history.extend(entries)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("History hydration failed: %s", exc)
 
         asyncio.create_task(_fetch())
 
@@ -640,9 +675,9 @@ def HomeScreen(banner: Control | None = None) -> Control:
                 icon=ft.Icons.LOCK_RESET_ROUNDED
                 if not state.no_password_recovery
                 else ft.Icons.LOCK_OUTLINE_ROUNDED,
-                label="PW Recovery: ON"
+                label="Adobe probe: ON"
                 if not state.no_password_recovery
-                else "PW Recovery: OFF",
+                else "Adobe probe: SKIP",
                 color=AppColors.PRIMARY
                 if not state.no_password_recovery
                 else AppColors.GREY,
@@ -651,27 +686,30 @@ def HomeScreen(banner: Control | None = None) -> Control:
             ),
             _category_chip(
                 icon=ft.Icons.SECURITY_ROUNDED,
-                label="Stealth: Chrome 131"
-                if getattr(state, "use_curl_cffi", True)
-                else "Stealth: Standard",
-                color=AppColors.PRIMARY_LIGHT
-                if getattr(state, "use_curl_cffi", True)
-                else AppColors.GREY,
-                is_active=getattr(state, "use_curl_cffi", True),
-                on_click=_toggle_use_curl_cffi,
+                label=f"TLS: {dict(EMAIL_FINGERPRINTS).get(getattr(state, 'email_fingerprint', 'auto'), 'Auto')}",
+                color=AppColors.PRIMARY_LIGHT,
+                is_active=True,
+                on_click=_cycle_email_fingerprint,
             ),
         ]
     else:
-        depth_labels = {
-            "all": "Scope: All 5.2k",
-            "1000": "Scope: Top 1k",
-            "500": "Scope: Top 500",
-        }
+        from core.constants import depth_limit
+
         curr_depth = getattr(state, "scan_depth", "all")
+        limit = depth_limit(curr_depth)
+        depth_label = (
+            f"Scope: Top {limit:,}"
+            if limit is not None
+            else (
+                f"Scope: All {state.sites_total:,}"
+                if state.sites_total
+                else "Scope: All"
+            )
+        )
         chips = [
             _category_chip(
                 icon=ft.Icons.TRAVEL_EXPLORE_ROUNDED,
-                label=depth_labels.get(curr_depth, "Scope: All 5.2k"),
+                label=depth_label,
                 color=AppColors.PRIMARY,
                 is_active=curr_depth != "all",
                 on_click=_cycle_scan_depth,
@@ -696,7 +734,9 @@ def HomeScreen(banner: Control | None = None) -> Control:
             ),
             _category_chip(
                 icon=ft.Icons.BLOCK_ROUNDED,
-                label="Adult Sites: ON" if state.nsfw_enabled else "Adult Sites: OFF",
+                label="Adult (porn): ON"
+                if state.nsfw_enabled
+                else "Adult (porn): OFF",
                 color=AppColors.PRIMARY if state.nsfw_enabled else AppColors.GREY,
                 is_active=state.nsfw_enabled,
                 on_click=_toggle_nsfw,
@@ -740,6 +780,7 @@ def HomeScreen(banner: Control | None = None) -> Control:
         AppHeader(
             _get_page(),
             title=APP_NAME,
+            subtitle="Username & Email OSINT",
             on_settings=lambda e: (
                 controller.show_settings() if controller.show_settings else None
             ),
@@ -862,7 +903,11 @@ def HomeScreen(banner: Control | None = None) -> Control:
                 content=ft.SearchBar(
                     value=search_query,
                     bar_hint_text=(
-                        "Enter email to check 120+ platforms..."
+                        (
+                            f"Enter email to check {state.email_total_modules:,} platforms..."
+                            if state.email_total_modules
+                            else "Enter email to check every platform..."
+                        )
                         if is_email_mode
                         else "Enter username (tip: user{?}name → 3 variants)..."
                     ),
@@ -975,7 +1020,9 @@ def HomeScreen(banner: Control | None = None) -> Control:
             ft.Container(
                 content=ft.Row(
                     [
-                        ft.FilledButton(
+                        ft.Semantics(
+                            identifier="home-scan",
+                            content=ft.FilledButton(
                             content=ft.Row(
                                 [
                                     ft.Icon(
@@ -1005,6 +1052,7 @@ def HomeScreen(banner: Control | None = None) -> Control:
                                 ),
                                 bgcolor=AppColors.PRIMARY,
                                 padding=ft.Padding(32, 14, 32, 14),
+                            ),
                             ),
                         ),
                     ],
@@ -1082,7 +1130,9 @@ def HomeScreen(banner: Control | None = None) -> Control:
                                 margin=ft.Margin(0, 0, 0, tokens.SPACE_SM),
                             )
                             for f in (
-                                _FEATURES_EMAIL if is_email_mode else _FEATURES_USERNAME
+                                _features_email(state.email_total_modules)
+                                if is_email_mode
+                                else _features_username(state.sites_total)
                             )
                         ],
                     ],
@@ -1108,7 +1158,9 @@ def HomeScreen(banner: Control | None = None) -> Control:
                         *[
                             _step_row(n, t, d)
                             for n, t, d in (
-                                _STEPS_EMAIL if is_email_mode else _STEPS_USERNAME
+                                _steps_email(state.email_total_modules)
+                                if is_email_mode
+                                else _steps_username(state.sites_total)
                             )
                         ],
                     ],
@@ -1136,8 +1188,9 @@ def HomeScreen(banner: Control | None = None) -> Control:
                                     font_family="Outfit",
                                 ),
                                 ft.Text(
-                                    "Your searches are never tracked or stored. "
-                                    "Results come directly from public profiles.",
+                                    "Your searches stay on this device — no account, "
+                                    "no server. Results come directly from public profiles. "
+                                    "History is stored locally and you can clear it anytime.",
                                     size=tokens.FONT_XS,
                                     color=ft.Colors.ON_SURFACE_VARIANT,
                                     font_family="Outfit",

@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import os
 
+import pytest
+
 
 class TestValidateEmail:
     """Email validation (local regex — holehe-v2 dropped is_email)."""
@@ -392,3 +394,84 @@ class TestEmailService:
 
         service = EmailService()
         service.cancel()  # Should not raise
+
+    def test_targeted_module_selection_and_fingerprint(self, monkeypatch):
+        import services.email_service as email_service
+
+        service = email_service.EmailService()
+        seen: dict = {}
+
+        def fake_worker(
+            email,
+            modules,
+            timeout,
+            concurrency,
+            proxy,
+            on_progress,
+            retry_failed=False,
+        ):
+            seen["modules"] = set(modules)
+            seen["retry"] = retry_failed
+            return email_service.EmailSearchProgress(
+                email=email, total_modules=len(modules)
+            )
+
+        monkeypatch.setattr(service, "_scan_in_worker", fake_worker)
+        try:
+            progress = asyncio.run(
+                service.search(
+                    "a@b.co",
+                    lambda _p: None,
+                    only_modules={"github"},
+                    fingerprint="chrome120",
+                    retry_failed=True,
+                )
+            )
+            assert seen == {"modules": {"github"}, "retry": True}
+            assert progress.total_modules == 1
+            assert email_service._FINGERPRINT == "chrome120"
+        finally:
+            email_service._FINGERPRINT = None
+
+    def test_unknown_module_is_rejected(self):
+        from services.email_service import EmailService
+
+        with pytest.raises(ValueError, match="Unknown email platform"):
+            asyncio.run(
+                EmailService().search(
+                    "a@b.co",
+                    lambda _p: None,
+                    only_modules={"not-a-real-validator"},
+                )
+            )
+
+    def test_retry_reruns_blocked_validators_once(self):
+        from holehe_v2 import Result
+
+        import services.email_service as email_service
+
+        service = email_service.EmailService()
+        attempts = {"bad": 0}
+
+        async def bad(_email):
+            attempts["bad"] += 1
+            if attempts["bad"] == 1:
+                raise RuntimeError("429 rate limit")
+            return Result.taken("https://bad.example")
+
+        async def good(_email):
+            return Result.taken("https://good.example")
+
+        progress = service._scan_in_worker(
+            "a@b.co",
+            {"bad": bad, "good": good},
+            timeout=5,
+            concurrency=2,
+            proxy="",
+            on_progress=lambda _p: None,
+            retry_failed=True,
+        )
+        assert attempts["bad"] == 2
+        assert {row.name for row in progress.found} == {"bad", "good"}
+        assert progress.rate_limited == []
+        assert progress.checked_modules == 2

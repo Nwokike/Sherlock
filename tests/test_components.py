@@ -126,10 +126,11 @@ class TestTargetsCard:
         texts = list(walk_texts(tree))
         assert any("25 networks selected" in (t.value or "") for t in texts)
 
-    def test_fallback_label_when_total_unknown(self):
+    def test_no_hardcoded_total_when_unknown(self):
         tree = TargetsCard(selected_count=0, total_count=0, on_open=lambda: None)
         texts = list(walk_texts(tree))
-        assert any("5,200+" in (t.value or "") for t in texts)
+        assert any("every network in the loaded database" in (t.value or "") for t in texts)
+        assert not any("5,200+" in (t.value or "") for t in texts)
 
     def test_tap_triggers_on_open(self):
         fired = []
@@ -228,7 +229,7 @@ class TestProfileDetailDialog:
         assert any("target@example.com" in (t.value or "") for t in texts)
         assert any("t***t@e***e.com" in (t.value or "") for t in texts)
         assert any("*******1234" in (t.value or "") for t in texts)
-        assert any("Detection Vector" in (t.value or "") for t in texts)
+        assert any("Detection Method" in (t.value or "") for t in texts)
 
 
 class TestAppHeader:

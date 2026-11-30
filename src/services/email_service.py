@@ -346,13 +346,14 @@ class EmailService:
 
     @property
     def total_modules(self) -> int:
-        """Return total number of available email check validators."""
+        """Return the live number of email check validators.
+
+        A broken registry raises (loudly) rather than reporting a made-up
+        count; the UI then has no denominator instead of a wrong one.
+        """
         if not _HOLEHE_AVAILABLE:
             return 0
-        try:
-            return len(self._load_modules())
-        except Exception:
-            return 181  # fallback
+        return len(self._load_modules())
 
     async def search(
         self,
@@ -361,8 +362,10 @@ class EmailService:
         timeout: int = 10,
         skip_password_recovery: bool = False,
         concurrency: int = 15,
-        use_curl_cffi: bool = True,
         proxy: str = "",
+        fingerprint: str = "auto",
+        retry_failed: bool = False,
+        only_modules: set[str] | None = None,
     ) -> EmailSearchProgress:
         """Run a holehe-v2 email scan on an isolated worker thread.
 
@@ -372,10 +375,12 @@ class EmailService:
         running it on the main Flet loop starved the socket server and
         froze the UI (dead cancel button, dead back button).
 
-        `use_curl_cffi` selects the TLS fingerprint for v2's
-        impersonate-path modules (modern chrome131 vs upstream chrome120).
-        `proxy` is injected via HTTP(S)_PROXY env vars for the scan only —
-        v2's validators build their own clients, so this is the only hook.
+        `fingerprint` selects the TLS profile for v2's 18 impersonation
+        modules (`auto` follows the device class). `retry_failed` re-runs
+        rate-limited/unavailable validators once at half concurrency.
+        `only_modules` restricts the scan to named validators (a targeted
+        re-check). `proxy` is injected via HTTP(S)_PROXY env vars for the
+        scan only — v2's validators build their own clients.
         """
         global _FINGERPRINT
 
@@ -385,25 +390,38 @@ class EmailService:
         if not validate_email(email):
             raise ValueError(f"Invalid email address: {email}")
 
-        fingerprint = None
-        if use_curl_cffi:
-            # P2-3 rotation: Android devices present as Chrome Android
-            # (chrome131_android); desktops as chrome131.
-            fingerprint = "chrome131"
+        chosen = (fingerprint or "auto").strip()
+        if chosen == "auto":
+            # P2-3: Android devices present as Chrome Android; desktops as
+            # chrome131.
+            chosen = "chrome131"
             try:
                 from flet import context as _flet_context
 
-                if _flet_context.page and hasattr(_flet_context.page, "platform"):
+                if _flet_context.page and hasattr(
+                    _flet_context.page, "platform"
+                ):
                     if _flet_context.page.platform.is_mobile():
-                        fingerprint = "chrome131_android"
+                        chosen = "chrome131_android"
             except Exception:
                 pass
-        _FINGERPRINT = fingerprint
+        _FINGERPRINT = chosen
         # Only gravatar honours this, but it's free; every other timeout
         # is enforced below with asyncio.wait_for.
         set_global_timeout(float(timeout))
 
         modules = self._load_modules(skip_password_recovery)
+        if only_modules:
+            missing = sorted(set(only_modules) - set(modules))
+            if missing:
+                raise ValueError(
+                    "Unknown email platform(s): " + ", ".join(missing)
+                )
+            modules = {
+                name: fn for name, fn in modules.items() if name in only_modules
+            }
+            if not modules:
+                raise ValueError("No usable email platforms selected")
 
         self._thread_cancel.clear()
         self._tasks.clear()
@@ -416,6 +434,7 @@ class EmailService:
             concurrency,
             proxy,
             on_progress,
+            retry_failed,
         )
 
     def _scan_in_worker(
@@ -426,6 +445,7 @@ class EmailService:
         concurrency: int,
         proxy: str,
         on_progress: Callable[[EmailSearchProgress], None],
+        retry_failed: bool = False,
     ) -> EmailSearchProgress:
         """Run the whole holehe-v2 scan on this worker thread's private loop."""
         worker_loop = asyncio.new_event_loop()
@@ -496,7 +516,7 @@ class EmailService:
         async def _runner() -> EmailSearchProgress:
             restore_proxy = _install_proxy(proxy)
             try:
-                sem = asyncio.Semaphore(max(4, min(30, concurrency)))
+                sem = asyncio.Semaphore(max(1, concurrency))
 
                 async def _bounded(name: str, fn: Callable):
                     async with sem:
@@ -510,6 +530,50 @@ class EmailService:
                 ]
                 await asyncio.gather(*self._tasks, return_exceptions=True)
                 self._tasks.clear()
+
+                # One retry of the checks that were blocked or unreachable.
+                # These are the rows a second pass can actually change.
+                if retry_failed and not self._thread_cancel.is_set():
+                    retry_names = {
+                        row.name
+                        for row in progress.rate_limited + progress.unavailable
+                        if row.name in modules
+                    }
+                    if retry_names:
+                        progress.rate_limited = [
+                            row
+                            for row in progress.rate_limited
+                            if row.name not in retry_names
+                        ]
+                        progress.unavailable = [
+                            row
+                            for row in progress.unavailable
+                            if row.name not in retry_names
+                        ]
+                        progress.checked_modules = max(
+                            0, progress.checked_modules - len(retry_names)
+                        )
+                        logger.info(
+                            "Email retry: re-checking %d blocked/unavailable "
+                            "validator(s)",
+                            len(retry_names),
+                        )
+                        retry_sem = asyncio.Semaphore(max(1, concurrency // 2))
+
+                        async def _retry_one(name: str) -> None:
+                            async with retry_sem:
+                                if self._thread_cancel.is_set():
+                                    return
+                                await _run_one(name, modules[name])
+
+                        retry_tasks = [
+                            asyncio.create_task(_retry_one(name))
+                            for name in sorted(retry_names)
+                        ]
+                        await asyncio.gather(
+                            *retry_tasks, return_exceptions=True
+                        )
+                        self._tasks.clear()
             finally:
                 restore_proxy()
             return progress

@@ -2,7 +2,7 @@
 
 socid-extractor extracts structured metadata (avatar, bio, display name,
 location, follower count, cross-platform social links, etc.) from profile
-page HTML across 164 supported site schemes.
+page HTML across the installed socid-extractor's full scheme set.
 """
 
 from __future__ import annotations
@@ -45,12 +45,17 @@ class EnrichService:
     def is_available(self) -> bool:
         return _SOCID_AVAILABLE
 
-    def extract(self, page_html: str) -> dict:
-        """Extract profile metadata from raw HTML/JSON page content."""
+    def extract(self, page_html: str, url: str | None = None) -> dict:
+        """Extract profile metadata from raw HTML/JSON page content.
+
+        ``url`` is passed as socid-extractor 0.1.2's ``request_url`` — URL-
+        dependent schemes/transforms (engine-generic forum/wiki extractors)
+        need it to run.
+        """
         if not _SOCID_AVAILABLE:
             return {}
         try:
-            result = _extract(page_html)
+            result = _extract(page_html, request_url=url)
             return result if result else {}
         except Exception as exc:
             logger.warning("socid-extractor extraction failed: %s", exc)
@@ -74,7 +79,7 @@ class EnrichService:
         try:
             page_text, status_code = await _parse_in_thread(url, timeout)
             if status_code and 200 <= status_code < 400 and page_text:
-                result = _extract(page_text)
+                result = _extract(page_text, request_url=url)
                 return result if result else {}
         except Exception as exc:
             logger.warning("Profile enrichment failed for %s: %s", url, exc)
@@ -95,7 +100,7 @@ class EnrichService:
                     api_url, timeout, headers
                 )
                 if status_code and 200 <= status_code < 400 and page_text:
-                    mutation_result = _extract(page_text)
+                    mutation_result = _extract(page_text, request_url=api_url)
                     if mutation_result:
                         for key, value in mutation_result.items():
                             if key == "_extractor":

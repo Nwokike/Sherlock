@@ -50,7 +50,7 @@ def _mobile_service() -> AdService:
 
 def test_gather_consent_desktop_allows_ads_and_logs(caplog):
     ad_service = _desktop_service()
-    with caplog.at_level(logging.INFO):
+    with caplog.at_level(logging.DEBUG):
         _run(ad_service.gather_consent())
     assert ad_service._can_request_ads is True
     assert any("non-mobile" in r.message for r in caplog.records)
@@ -66,7 +66,7 @@ def test_show_privacy_options_without_manager_is_honest(caplog):
 
 def test_preload_interstitial_desktop_skips_with_log(caplog):
     ad_service = _desktop_service()
-    with caplog.at_level(logging.INFO):
+    with caplog.at_level(logging.DEBUG):
         _run(ad_service.preload_interstitial())
     assert ad_service.interstitial is None
     assert any("preload skipped" in r.message for r in caplog.records)
@@ -74,7 +74,7 @@ def test_preload_interstitial_desktop_skips_with_log(caplog):
 
 def test_show_interstitial_desktop_returns_false_with_log(caplog):
     ad_service = _desktop_service()
-    with caplog.at_level(logging.INFO):
+    with caplog.at_level(logging.DEBUG):
         shown = _run(ad_service.show_interstitial())
     assert shown is False
     assert any("interstitial skipped" in r.message.lower() for r in caplog.records)
@@ -123,7 +123,7 @@ def test_mobile_show_with_stale_preloaded_ad_returns_false_and_restocks(caplog):
 
 def test_mobile_show_without_preload_queues_fresh_instance(caplog):
     ad_service = _mobile_service()
-    with caplog.at_level(logging.INFO):
+    with caplog.at_level(logging.DEBUG):
         shown = _run(ad_service.show_interstitial())
     assert shown is True
     assert ad_service._shown_interstitial is not None
@@ -166,7 +166,7 @@ def test_privacy_options_not_required_returns_honest_outcome(caplog):
     ad_service._consent_manager = _StubConsentManager(
         fta.PrivacyOptionsRequirementStatus.NOT_REQUIRED
     )
-    with caplog.at_level(logging.INFO):
+    with caplog.at_level(logging.DEBUG):
         outcome = _run(ad_service.show_privacy_options())
     assert outcome == "not_required"
     assert any("not required" in r.message for r in caplog.records)
@@ -176,7 +176,7 @@ def test_privacy_options_required_shows_form(caplog):
     ad_service = _desktop_service()
     stub = _StubConsentManager(fta.PrivacyOptionsRequirementStatus.REQUIRED)
     ad_service._consent_manager = stub
-    with caplog.at_level(logging.INFO):
+    with caplog.at_level(logging.DEBUG):
         outcome = _run(ad_service.show_privacy_options())
     assert outcome == "form_shown"
     assert stub.form_shown is True

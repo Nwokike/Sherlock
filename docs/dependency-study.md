@@ -411,3 +411,93 @@ opt-in/off so out-of-the-box behavior matches the pre-update app.
 negation/stub support — verified in `build_base.py`), so a partial IPython tree can't be
 shipped. Unblocking requires a pyvis fork/override. The CI `/jedi/` probe in the size-report
 step measures its presence on every build so the ~33 MB cost stays visible.
+
+---
+
+## 11. 2.3.0 re-study (2026-11-30) — full-utilization pass
+
+**Method:** every declared dependency re-checked against PyPI/GitHub, wheels diffed at the AST/API
+level, and a line-by-line app audit (main/shell/core, services, screens/components) cross-checked
+against the installed `.venv` source. No API was written from memory.
+
+### Versions
+
+| Package | 2.2.0 | 2.3.0 | Why |
+|---|---|---|---|
+| flet | 1.0.1 | **1.1.4** | `Page.get_package_info`, `RefreshIndicator`, input/text-field/Markdown themes, `ResponsiveRow` breakpoints, `Semantics.identifier`, `text_input_action`; 1.1.3 scroll/control-id/worker-state fixes |
+| flet-ads | 1.0.1 | **1.1.4** | Required by the `flet==1.1.4` pin; API unchanged |
+| holehe-v2 | 1.0.3 | 1.0.3 | Already latest |
+| httpx | 0.28.1 | **0.29.0** | `FunctionAuth` + min Python 3.10 only; hygiene bump |
+| maigret | 0.6.6 | **0.6.7** | DB 5,203 → **10,335** enabled sites; aiohttp header cap fix; nested payload checks; checkType crash fix; `self_check(cookies=)` + recommendations; proxy-aware DB update |
+| socid-extractor | 0.1.1 | **0.1.2** | 164 → **272** schemes; `extract(request_url=)`; Chrome 157 UA; ValueError-tolerant transforms; Gravatar hash fix |
+| flet-local-auth | 1.0.1 | **removed** | Biometric History lock removed end-to-end (dependency, permission, service, state, UI, tests) |
+
+**Python 3.15:** not adoptable — `flet-dev/python-build` (20261027) ships only
+CPython 3.12.16 / 3.13.18 / 3.14.10 and `flet build` supports 3.12–3.14. Flet 1.1.4 bundles 3.14.10.
+Revisit when python-build publishes 3.15 assets.
+
+### Adopted capabilities
+
+- **Dynamic field exposure (`core/fields.py`, `components/field_section.py`)** — every key the
+  engines return is classified by generic token/value rules, humanised, formatted (dates, numbers,
+  URLs, emails, phones, lists, nested maps) and rendered in ordered sections. No field allowlist;
+  unknown keys appear under "More Intelligence". Used by profile/email dossiers, result cards,
+  PDF/Markdown/HTML reports, XMind notes/evidence and the identity graph. `SiteResult.extra` now
+  carries the JSON-safe maigret result + site metadata (rank, protection, keywords, extracted IDs,
+  probe fields) through history snapshots.
+- **Live data, not literals** — site totals, depth labels, Top-ranked preset, category chips
+  (full tag census), email validator count, version/build/installer/signature all come from the
+  loaded DB or `Page.get_package_info()`.
+- **No artificial caps** — history, result cache, enrichments, recursive targets, shared URLs,
+  graph communities and report rows are uncapped. Heavy caches are plain dicts so Flet 1.1's deep
+  observable wrapping does not copy 10k-row snapshots.
+- **Flet 1.1 behavior fixes** — same-object progress assignment no longer re-renders every tick;
+  the worker→main bridge makes one thread-safe `run_coroutine_threadsafe` hop; the sites screen
+  patches one row per selection instead of rebuilding 10k controls; graph analytics run off the
+  main thread; one shared FilePicker/Clipboard/UrlLauncher/Share/Haptic instance per session.
+- **Release pipeline** — `scripts/generate_release_notes.py` feeds the GitHub release body from
+  `core/changelog.py`; `resolve-version` reads tag → dispatch input → pyproject (no hardcoded
+  fallbacks); releases are always pre-release with `make_latest: false`; `version.json` is synced
+  and guarded by tests; CI fails on Google TEST AdMob IDs.
+
+### Deliberately not adopted
+
+`socid_extractor.extract(use_ai_fallback=...)` (paid `openai` extra, sends page content off-device);
+`MaterialTapTargetSize.SHRINK_WRAP` (shrinks mobile touch targets below 48 dp); DataTable/PWA/web
+features (no such controls/target); flet-notifications (parked by owner).
+
+### All Maigret engine options (2.3.0)
+
+Exposed and verified one-by-one against `maigret 0.6.7`: timeout, retries, max connections,
+DNS resolver, parsing, enrichment, recursion, id ignore list, proxy, I2P, cookies, domain checks,
+Cloudflare/FlareSolverr bypass, permutation, include/exclude tags, depth/top-sites, selected sites,
+disabled sites, custom DB, live DB update (SHA-256 verified), DB statistics, self-check with
+recommendations, A-Z vs engine result order, and AI analysis through the local Kiri Router
+(live `/models` catalog; no API-key settings).
+Tor remains intentionally excluded (broken on Android by owner decision). `tests/test_engine_options.py`
+captures the kwargs Maigret receives so no option can silently become a no-op.
+
+### AI is router-only (final 2.3.0 decision)
+
+AI in Sherlock is not a chat assistant. It is one optional export: `maigret.ai.get_ai_analysis`
+turns the finished Markdown dossier into a narrative investigation summary. The app therefore
+ships no external OpenAI-compatible key/base settings. The Kiri Router starts with the app and is
+supervised for the whole session (attach to an existing router, otherwise fetch and embed
+`router.kiri.ng/run.py`), and Settings shows its live status plus the full model catalog. Every
+real model the router offers is selectable — high and medium rank first and the fastest of those
+is the default, but low/minimal stay available. The router's own `auto` alias is not a model and
+is excluded. `services/ai_analysis.py` runs the upstream call with stdout/stderr redirected to a
+discard sink so packaged builds without console streams cannot abort mid-analysis. The generated
+report is sent through the router to the selected upstream model; it is not a fully offline
+analysis.
+
+### Email option parity (holehe-v2 1.0.3)
+
+The email engine is wrapped validator-by-validator, so the app exposes what the installed
+library actually offers: per-validator timeout, concurrency, scoped proxy env injection,
+progress/cancel, found-only, JSON/CSV/TXT/Markdown/HTML exports, a TLS-profile choice for the
+18 impersonation-backed validators (auto / Chrome 131 / Chrome 131 Android / Chrome 120), a
+one-pass retry of rate-limited or unavailable checks at half concurrency, and a targeted
+re-check of a single platform from its dossier. `run_all(proxy=...)` is a no-op in 1.0.3 and is
+not used; `method_filter`, "frequent rate limit" and a multi-platform password-recovery skip are
+not claimed because v2 does not provide that metadata (only Adobe carries a recovery probe).

@@ -183,6 +183,34 @@ class TestUpdateDialog:
         show_update_dialog(page, update_data)
         assert page.dialog is not None
         assert isinstance(page.dialog, ft.AlertDialog)
+        from tests.flet_tree import walk, walk_texts
+
+        texts = [node.value or "" for node in walk_texts(page.dialog)]
+        assert "Bug fixes" in texts
+        assert not any(isinstance(node, ft.Markdown) for node in walk(page.dialog))
+
+    def test_up_to_date_changelog_uses_readable_bullet_rows(self):
+        from components.update_dialog import show_update_dialog
+        from tests.flet_tree import walk_texts
+
+        class MockPage:
+            def __init__(self):
+                self.platform = ft.PagePlatform.LINUX
+                self.dialog = None
+
+            def show_dialog(self, dlg):
+                self.dialog = dlg
+
+            def pop_dialog(self):
+                self.dialog = None
+
+        page = MockPage()
+        show_update_dialog(page)
+        texts = [node.value or "" for node in walk_texts(page.dialog)]
+        assert "What's New:" in texts
+        # Each bundled note is its own line, not a collapsed paragraph.
+        assert any("10,000+ platforms" in text for text in texts)
+        assert all("\n" not in text for text in texts if text)
 
     def test_show_announcement_dialog_smoke(self):
         from components.update_dialog import show_update_dialog
@@ -211,3 +239,66 @@ class TestUpdateDialog:
         show_update_dialog(page, announcement_data)
         assert page.dialog is not None
         assert isinstance(page.dialog, ft.AlertDialog)
+
+
+def test_update_service_uses_installed_build_override():
+    """The platform-reported build wins over the compiled-in constant."""
+    from services.update_service import UpdateService
+
+    service = UpdateService(current_build=APP_BUILD_NUMBER + 10)
+    assert service.current_build == APP_BUILD_NUMBER + 10
+
+
+def test_package_info_prefers_installed_app_over_flet_client():
+    import asyncio
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from core.state import state
+    from main import AppController
+    from services.update_service import UpdateService
+
+    class _Page:
+        def __init__(self, info):
+            self._info = info
+
+        async def get_package_info(self):
+            return self._info
+
+    info = SimpleNamespace(
+        app_name="Sherlock",
+        package_name="ng.kiri.sherlock",
+        version="2.3.1",
+        build_number="14",
+        installer_store="com.android.vending",
+        build_signature="ab12cd34",
+        install_time=datetime(2026, 1, 2, 3, 4, tzinfo=UTC),
+        update_time=None,
+    )
+    controller = AppController(_Page(info))
+    controller.update_service = UpdateService()
+    asyncio.run(controller._load_package_info())
+    assert state.installed_version == "2.3.1"
+    assert state.app_build == 14
+    assert state.installer_store == "com.android.vending"
+    assert state.build_signature == "ab12cd34"
+    assert state.install_time.startswith("02 Jan 2026")
+    assert controller.update_service.current_build == 14
+
+    # Reset for the negative case: `flet run` describes the Flet client.
+    state.installed_version = ""
+    state.installed_build = 0
+    client = SimpleNamespace(
+        app_name="Flet",
+        package_name="flet",
+        version="1.1.4",
+        build_number="1",
+        installer_store=None,
+        build_signature="",
+        install_time=None,
+        update_time=None,
+    )
+    controller = AppController(_Page(client))
+    asyncio.run(controller._load_package_info())
+    assert state.installed_version == ""
+    assert state.app_build == APP_BUILD_NUMBER

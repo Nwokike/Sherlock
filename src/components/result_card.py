@@ -17,6 +17,7 @@ import flet as ft
 from flet import Control
 
 from core import tokens
+from core.fields import preview
 from core.geo_utils import get_site_country, resolve_location
 from core.theme import AppColors
 
@@ -79,6 +80,8 @@ def ResultCard(
     protection: list[str] | tuple[str, ...] | None = None,
     badge: str = "",
     keyword_hit: bool = False,
+    target: str = "",
+    primary_query: str = "",
 ) -> Control:
     """Build a single result tile for the results tabs."""
     icon, icon_color = _status_icon_and_color(status)
@@ -110,253 +113,140 @@ def ResultCard(
         elif on_open and url_user:
             on_open(url_user)
 
-    # ── Extras / Enriched lines ────────────────────────────────────────
+    # ── Model-driven preview (no fixed field list) ─────────────────────
     extra_lines: list[ft.Control] = []
-    # Avatar sources: socid enrichment (username mode) or holehe-v2
-    # Result.media (email mode) — resolved before either block runs.
-    avatar_url: str | None = None
-
-    # Recovery email hint
+    preview_model: dict = {}
+    if enrichment and isinstance(enrichment, dict):
+        preview_model.update(enrichment)
+    if others and isinstance(others, dict):
+        preview_model["other_metadata"] = others
     if email_recovery:
+        preview_model["email_recovery"] = email_recovery
+    if phone_number:
+        preview_model["phone_number"] = phone_number
+
+    model_preview = preview(preview_model) if preview_model else preview(None)
+    avatar_url: str | None = model_preview.avatar
+    if others and isinstance(others, dict):
+        media = others.get("media") or {}
+        v2_avatar = media.get("avatar") or media.get("thumbnail_url")
+        if isinstance(v2_avatar, str) and v2_avatar.startswith("http"):
+            avatar_url = avatar_url or v2_avatar
+
+    shown_fields = 0
+    if model_preview.bio:
+        shown_fields += 1
+        extra_lines.append(
+            ft.Text(
+                model_preview.bio.display,
+                size=tokens.FONT_XS,
+                color=ft.Colors.ON_SURFACE_VARIANT,
+                max_lines=2,
+                overflow=ft.TextOverflow.ELLIPSIS,
+                italic=True,
+            )
+        )
+    if model_preview.metrics:
+        shown_fields += len(model_preview.metrics)
         extra_lines.append(
             ft.Row(
                 [
                     ft.Icon(
-                        ft.Icons.MAIL_OUTLINE_ROUNDED, size=12, color=AppColors.PRIMARY
+                        ft.Icons.PEOPLE_OUTLINE_ROUNDED,
+                        size=12,
+                        color=ft.Colors.ON_SURFACE_VARIANT,
                     ),
                     ft.Text(
-                        email_recovery,
+                        " · ".join(
+                            f"{field.display} {field.label.lower()}"
+                            for field in model_preview.metrics
+                        ),
                         size=tokens.FONT_XS,
-                        color=AppColors.PRIMARY,
-                        italic=True,
-                        max_lines=1,
-                        overflow=ft.TextOverflow.ELLIPSIS,
-                        expand=True,
+                        color=ft.Colors.ON_SURFACE_VARIANT,
                     ),
                 ],
                 spacing=4,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
             )
         )
-
-    # Phone number hint
-    if phone_number:
+    for contact in model_preview.contact:
+        shown_fields += 1
         extra_lines.append(
             ft.Row(
                 [
-                    ft.Icon(ft.Icons.PHONE_OUTLINED, size=12, color=AppColors.PRIMARY),
+                    ft.Icon(
+                        ft.Icons.MAIL_OUTLINE_ROUNDED
+                        if contact.kind == "email"
+                        else ft.Icons.PHONE_OUTLINED,
+                        size=12,
+                        color=AppColors.PRIMARY,
+                    ),
                     ft.Text(
-                        phone_number,
+                        contact.display,
                         size=tokens.FONT_XS,
                         color=AppColors.PRIMARY,
                         italic=True,
+                        no_wrap=False,
                     ),
                 ],
                 spacing=4,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
             )
         )
-
-    # Full name, creation date & holehe-v2 extras from others dict
-    if others and isinstance(others, dict):
-        # v2 streams profile media in-band (avatar producers: gravatar,
-        # github, etsy, duolingo).
-        v2_media = others.get("media") or {}
-        v2_avatar = v2_media.get("avatar") or v2_media.get("thumbnail_url")
-        if isinstance(v2_avatar, str) and v2_avatar.startswith("http"):
-            avatar_url = avatar_url or v2_avatar
-        if others.get("FullName"):
-            extra_lines.append(
-                ft.Row(
-                    [
-                        ft.Icon(
-                            ft.Icons.PERSON_OUTLINE_ROUNDED,
-                            size=12,
-                            color=ft.Colors.ON_SURFACE_VARIANT,
-                        ),
-                        ft.Text(
-                            others["FullName"],
-                            size=tokens.FONT_XS,
-                            color=ft.Colors.ON_SURFACE_VARIANT,
-                            max_lines=1,
-                            overflow=ft.TextOverflow.ELLIPSIS,
-                            expand=True,
-                        ),
-                    ],
-                    spacing=4,
-                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                )
-            )
-        if others.get("Date, time of the creation"):
-            extra_lines.append(
-                ft.Row(
-                    [
-                        ft.Icon(
-                            ft.Icons.CALENDAR_TODAY_ROUNDED,
-                            size=12,
-                            color=ft.Colors.ON_SURFACE_VARIANT,
-                        ),
-                        ft.Text(
-                            f"Created: {others['Date, time of the creation']}",
-                            size=tokens.FONT_XS,
-                            color=ft.Colors.ON_SURFACE_VARIANT,
-                        ),
-                    ],
-                    spacing=4,
-                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                )
-            )
-
-        # holehe-v2 Result.extra — rich per-platform facts (gravatar bio,
-        # github login, etsy stats, atlassian SSO type, …) rendered as
-        # scannable lines; capped so one card can't flood the list.
-        v2_extra = others.get("extra") or {}
-        _V2_SKIP = {
-            "profile_url",
-            "url",
-            "contact_info",
-            "crypto_addresses",
-            "timezone",
-            "languages",
-            "pronouns",
-        }
-        v2_shown = 0
-        for k, v in v2_extra.items():
-            if k in _V2_SKIP or v in (None, "", [], {}):
-                continue
-            if isinstance(v, (list, tuple)):
-                v2_text = f"{len(v)} linked"
-            elif isinstance(v, dict):
-                continue
-            else:
-                v2_text = str(v)
-            if len(v2_text) > 90:
-                v2_text = v2_text[:87] + "…"
-            extra_lines.append(
-                ft.Text(
-                    f"{k.replace('_', ' ').title()}: {v2_text}",
-                    size=tokens.FONT_XS,
-                    color=ft.Colors.ON_SURFACE_VARIANT,
-                    max_lines=1,
-                    overflow=ft.TextOverflow.ELLIPSIS,
-                )
-            )
-            v2_shown += 1
-            if v2_shown >= 6:
-                break
-
-    # Enrichment data from socid-extractor
-    if enrichment and isinstance(enrichment, dict):
-        avatar_url = (
-            enrichment.get("image")
-            or enrichment.get("avatar")
-            or enrichment.get("photo")
-            or avatar_url
+    for location in model_preview.location:
+        shown_fields += 1
+        geo = resolve_location(location.display)
+        loc_display = (
+            f"{geo.flag} {location.display}"
+            if (geo and geo.flag)
+            else location.display
         )
-        bio = enrichment.get("bio") or enrichment.get("description")
-        if bio:
-            extra_lines.append(
-                ft.Text(
-                    bio,
-                    size=tokens.FONT_XS,
-                    color=ft.Colors.ON_SURFACE_VARIANT,
-                    max_lines=2,
-                    overflow=ft.TextOverflow.ELLIPSIS,
-                    italic=True,
-                )
-            )
-        location = enrichment.get("location")
-        if location:
-            geo = resolve_location(str(location))
-            loc_display = (
-                f"{geo.flag} {location}" if (geo and geo.flag) else str(location)
-            )
-            extra_lines.append(
-                ft.Row(
-                    [
-                        ft.Icon(
-                            ft.Icons.LOCATION_ON_OUTLINED,
-                            size=12,
-                            color=ft.Colors.ON_SURFACE_VARIANT,
-                        ),
-                        ft.Text(
-                            loc_display,
-                            size=tokens.FONT_XS,
-                            color=ft.Colors.ON_SURFACE_VARIANT,
-                        ),
-                    ],
-                    spacing=4,
-                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                )
-            )
-        followers = enrichment.get("follower_count") or enrichment.get("followers")
-        following = enrichment.get("following_count") or enrichment.get("following")
-        if followers is not None or following is not None:
-            parts = []
-            if followers is not None:
-                parts.append(f"{followers} followers")
-            if following is not None:
-                parts.append(f"{following} following")
-            extra_lines.append(
-                ft.Row(
-                    [
-                        ft.Icon(
-                            ft.Icons.PEOPLE_OUTLINE_ROUNDED,
-                            size=12,
-                            color=ft.Colors.ON_SURFACE_VARIANT,
-                        ),
-                        ft.Text(
-                            " · ".join(parts),
-                            size=tokens.FONT_XS,
-                            color=ft.Colors.ON_SURFACE_VARIANT,
-                        ),
-                    ],
-                    spacing=4,
-                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                )
-            )
-        # Extra socid fields — company, verified, links, website
-        company = enrichment.get("company") or enrichment.get("occupation")
-        if company:
-            extra_lines.append(
-                ft.Text(
-                    str(company),
-                    size=tokens.FONT_XS,
-                    color=ft.Colors.ON_SURFACE_VARIANT,
-                    max_lines=1,
-                    overflow=ft.TextOverflow.ELLIPSIS,
-                )
-            )
-        if enrichment.get("is_verified"):
-            extra_lines.append(
-                ft.Row(
-                    [
-                        ft.Icon(
-                            ft.Icons.VERIFIED_ROUNDED, size=12, color=ft.Colors.BLUE
-                        ),
-                        ft.Text(
-                            "Verified",
-                            size=tokens.FONT_XS,
-                            color=ft.Colors.BLUE,
-                            weight=ft.FontWeight.W_600,
-                        ),
-                    ],
-                    spacing=4,
-                )
-            )
-        links = enrichment.get("links")
-        if links and isinstance(links, list) and links[0]:
-            first_link = links[0] if isinstance(links[0], str) else str(links[0])
-            if first_link.startswith("http"):
-                extra_lines.append(
+        extra_lines.append(
+            ft.Row(
+                [
+                    ft.Icon(
+                        ft.Icons.LOCATION_ON_OUTLINED,
+                        size=12,
+                        color=ft.Colors.ON_SURFACE_VARIANT,
+                    ),
                     ft.Text(
-                        first_link,
+                        loc_display,
+                        size=tokens.FONT_XS,
+                        color=ft.Colors.ON_SURFACE_VARIANT,
+                    ),
+                ],
+                spacing=4,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            )
+        )
+    if model_preview.links:
+        shown_fields += len(model_preview.links)
+        extra_lines.append(
+            ft.Row(
+                [
+                    ft.Text(
+                        link.display,
                         size=tokens.FONT_XS,
                         color=AppColors.PRIMARY,
-                        max_lines=1,
-                        overflow=ft.TextOverflow.ELLIPSIS,
+                        no_wrap=False,
                     )
-                )
+                    for link in model_preview.links
+                ],
+                spacing=tokens.SPACE_SM,
+                wrap=True,
+            )
+        )
+    remaining = model_preview.total - shown_fields
+    if remaining > 0:
+        extra_lines.append(
+            ft.Text(
+                f"Tap for the full dossier · {model_preview.total} fields",
+                size=tokens.FONT_XS,
+                color=ft.Colors.with_opacity(
+                    tokens.OPACITY_DIM, AppColors.PRIMARY
+                ),
+            )
+        )
 
     # Frequently rate-limited notice
     if rate_limit and frequent_rate_limit:
@@ -474,12 +364,8 @@ def ResultCard(
 
     # ── Title / Name row ──────────────────────────────────────────────
     display_title = site_name
-    if enrichment and (enrichment.get("name") or enrichment.get("fullname")):
-        display_title = (
-            f"{site_name} · {enrichment.get('name') or enrichment.get('fullname')}"
-        )
-    elif others and others.get("FullName"):
-        display_title = f"{site_name} · {others['FullName']}"
+    if model_preview.name:
+        display_title = f"{site_name} · {model_preview.name}"
 
     name_row_controls: list[ft.Control] = [
         ft.Text(
@@ -491,6 +377,10 @@ def ResultCard(
             expand=True,
         ),
     ]
+    if model_preview.verified:
+        name_row_controls.append(
+            ft.Icon(ft.Icons.VERIFIED_ROUNDED, size=14, color=ft.Colors.BLUE)
+        )
 
     site_geo = get_site_country(tuple(tags)) if tags else None
     if site_geo and site_geo.flag:
@@ -520,6 +410,15 @@ def ResultCard(
         name_row_controls.append(
             _chip(
                 "KEYWORD",
+                AppColors.PRIMARY,
+                ft.Colors.with_opacity(0.1, AppColors.PRIMARY),
+            )
+        )
+    if target and primary_query and target.lower() != primary_query.lower():
+        # Recursive discovery: name the secondary identifier that found it.
+        name_row_controls.append(
+            _chip(
+                f"via {target}",
                 AppColors.PRIMARY,
                 ft.Colors.with_opacity(0.1, AppColors.PRIMARY),
             )

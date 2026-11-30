@@ -87,62 +87,94 @@ def build_identity_graph(
         )
         G.add_edge(target_id, acc_id, weight=1.0, reason="claimed_account")
 
-        # 3. Add enrichment evidences per account
-        data = enrichments.get(url) or {}
-        if not data and hasattr(r, "ids_data") and isinstance(r.ids_data, dict):
-            data = r.ids_data
+        # 3. Add enrichment evidences per account — discovered from the
+        # dynamic field model, so every scheme's names/emails/phones/links
+        # contribute without a key list.
+        data = dict(enrichments.get(url) or {})
+        ids_data = getattr(r, "ids_data", None)
+        if isinstance(ids_data, dict) and ids_data:
+            data["extracted_ids"] = ids_data
 
-        # Shared full name
-        name_val = data.get("fullname") or data.get("name")
-        if name_val and isinstance(name_val, str) and len(name_val.strip()) > 2:
-            clean_name = name_val.strip().title()
-            name_node_id = f"name:{clean_name.lower()}"
-            if not G.has_node(name_node_id):
-                G.add_node(
-                    name_node_id,
-                    kind="evidence_name",
-                    label=clean_name,
-                    size=12,
-                    color=COLOR_NAME,
-                    title=f"Disclosed Name: {clean_name}",
-                )
-            G.add_edge(acc_id, name_node_id, weight=0.8, reason="disclosed_name")
+        from core.fields import build_sections
 
-        # Shared email
-        email_val = data.get("email")
-        if email_val and isinstance(email_val, str) and "@" in email_val:
-            email_clean = email_val.strip().lower()
-            email_node_id = f"email:{email_clean}"
-            if not G.has_node(email_node_id):
-                G.add_node(
-                    email_node_id,
-                    kind="evidence_email",
-                    label=email_clean,
-                    size=12,
-                    color=COLOR_EMAIL,
-                    title=f"Disclosed Email: {email_clean}",
-                )
-            G.add_edge(acc_id, email_node_id, weight=0.95, reason="disclosed_email")
-
-        # External links
-        links_val = data.get("links")
-        if links_val:
-            link_list = links_val if isinstance(links_val, list) else [links_val]
-            for lk in link_list[:3]:
-                lk_str = str(lk).strip()
-                if lk_str.startswith("http") and " " not in lk_str:
+        for section in build_sections(data):
+            if section.key == "media":
+                # Avatar/banner URLs are not identity evidence.
+                continue
+            for field in section.fields:
+                if field.kind == "email":
+                    email_clean = field.display.strip().lower()
+                    if "@" not in email_clean:
+                        continue
+                    email_node_id = f"email:{email_clean}"
+                    if not G.has_node(email_node_id):
+                        G.add_node(
+                            email_node_id,
+                            kind="evidence_email",
+                            label=email_clean,
+                            size=12,
+                            color=COLOR_EMAIL,
+                            title=f"Disclosed Email: {email_clean}",
+                        )
+                    G.add_edge(
+                        acc_id, email_node_id, weight=0.95, reason="disclosed_email"
+                    )
+                    continue
+                if field.kind == "phone":
+                    phone_clean = field.display.strip()
+                    phone_node_id = f"phone:{phone_clean}"
+                    if not G.has_node(phone_node_id):
+                        G.add_node(
+                            phone_node_id,
+                            kind="evidence_phone",
+                            label=phone_clean,
+                            size=10,
+                            color=COLOR_PHONE,
+                            title=f"Disclosed Phone: {phone_clean}",
+                        )
+                    G.add_edge(
+                        acc_id, phone_node_id, weight=0.9, reason="disclosed_phone"
+                    )
+                    continue
+                if field.kind == "link":
+                    lk_str = field.display.strip()
+                    if not lk_str.startswith("http") or " " in lk_str:
+                        continue
                     link_node_id = f"link:{lk_str.lower()}"
                     if not G.has_node(link_node_id):
                         G.add_node(
                             link_node_id,
                             kind="evidence_link",
-                            label=lk_str[:30],
+                            label=lk_str,
                             url=lk_str,
                             size=10,
                             color=COLOR_LINK,
                             title=f"Profile Link: {lk_str}",
                         )
-                    G.add_edge(acc_id, link_node_id, weight=0.7, reason="profile_link")
+                    G.add_edge(
+                        acc_id, link_node_id, weight=0.7, reason="profile_link"
+                    )
+                    continue
+                if (
+                    section.key == "identity"
+                    and field.kind == "text"
+                    and "name" in field.key.lower()
+                    and len(field.display.strip()) > 2
+                ):
+                    clean_name = field.display.strip().title()
+                    name_node_id = f"name:{clean_name.lower()}"
+                    if not G.has_node(name_node_id):
+                        G.add_node(
+                            name_node_id,
+                            kind="evidence_name",
+                            label=clean_name,
+                            size=12,
+                            color=COLOR_NAME,
+                            title=f"Disclosed Name: {clean_name}",
+                        )
+                    G.add_edge(
+                        acc_id, name_node_id, weight=0.8, reason="disclosed_name"
+                    )
 
     # 4. Add email recovery intelligence
     for er in email_results:
@@ -239,10 +271,11 @@ def get_graph_analytics(G: Any) -> dict:
 
     components = list(nx.connected_components(G))
     degree_cent = nx.degree_centrality(G)
-    top_canonical = sorted(degree_cent.items(), key=lambda x: x[1], reverse=True)[:5]
+    # Every node, ranked — the dialog scrolls; nothing is hidden.
+    top_canonical = sorted(degree_cent.items(), key=lambda x: x[1], reverse=True)
 
     # P4-7: evidence communities (greedy modularity — pure Python, uses our
-    # edge weights) + bridge nodes (betweenness, capped for O(nm) cost).
+    # edge weights) + bridge nodes (betweenness).
     communities = []
     try:
         from networkx.algorithms.community import greedy_modularity_communities
@@ -252,18 +285,18 @@ def get_graph_analytics(G: Any) -> dict:
             (
                 {
                     "size": len(c),
-                    "members": [G.nodes[m].get("label", m) for m in list(c)[:5]],
+                    "members": [G.nodes[m].get("label", m) for m in c],
                 }
                 for c in comms
             ),
             key=lambda x: x["size"],
             reverse=True,
-        )[:8]
+        )
     except Exception as exc:
         logger.debug("Community detection skipped: %s", exc)
 
     bridges = []
-    if len(G.nodes) <= 150:
+    if len(G.nodes) > 0:
         try:
             bc = nx.betweenness_centrality(G)
             bridges = sorted(
@@ -274,7 +307,7 @@ def get_graph_analytics(G: Any) -> dict:
                 ),
                 key=lambda x: x["score"],
                 reverse=True,
-            )[:3]
+            )
         except Exception as exc:
             logger.debug("Betweenness skipped: %s", exc)
 

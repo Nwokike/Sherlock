@@ -18,23 +18,89 @@ import logging
 
 import flet as ft
 
+from core import tokens
 from core.changelog import notes_for
 from core.constants import (
-    APP_VERSION,
     ERR_OPEN_URL,
     GITHUB_RELEASES_URL,
     PLAY_STORE_URL,
 )
+from core.platform_services import url_launcher
 from core.state import state
 from core.theme import AppColors
 
 logger = logging.getLogger("UpdateDialog")
 
 
+def _notes_rows(text: str) -> list[ft.Control]:
+    """Render notes as readable rows: headings, bullets, and plain lines."""
+    rows: list[ft.Control] = []
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("#"):
+            title = line.lstrip("#").strip()
+            if title:
+                rows.append(
+                    ft.Container(
+                        content=ft.Text(
+                            title,
+                            size=tokens.FONT_SM,
+                            weight=ft.FontWeight.W_700,
+                            color=AppColors.PRIMARY,
+                        ),
+                        padding=ft.Padding(0, tokens.SPACE_SM, 0, 0),
+                    )
+                )
+            continue
+        if line[:1] in ("•", "-", "*"):
+            line = line[1:].strip()
+            if not line:
+                continue
+            rows.append(
+                ft.Row(
+                    controls=[
+                        ft.Container(
+                            width=6,
+                            height=6,
+                            border_radius=3,
+                            bgcolor=AppColors.PRIMARY,
+                            margin=ft.Margin(0, 7, 0, 0),
+                        ),
+                        ft.Text(
+                            line,
+                            size=tokens.FONT_SM,
+                            color=ft.Colors.ON_SURFACE,
+                            expand=True,
+                            selectable=True,
+                        ),
+                    ],
+                    spacing=tokens.SPACE_SM,
+                    vertical_alignment=ft.CrossAxisAlignment.START,
+                )
+            )
+            continue
+        rows.append(
+            ft.Text(
+                line,
+                size=tokens.FONT_SM,
+                color=ft.Colors.ON_SURFACE,
+                selectable=True,
+            )
+        )
+    return rows
+
+
+def _changelog_rows(version: str) -> list[ft.Control]:
+    """One readable row per bundled changelog note, Proot-style."""
+    return _notes_rows(notes_for(version))
+
+
 def _launch(page: ft.Page, url: str):
     async def _run():
         try:
-            await ft.UrlLauncher().launch_url(url)
+            await url_launcher().launch_url(url)
         except Exception as ex:
             logger.debug("Update URL launch failed: %s", ex)
             from core.notify import show_snack
@@ -73,7 +139,7 @@ async def check_from_dialog(page: ft.Page):
     else:
         from core.notify import show_snack
 
-        show_snack(page, f"Sherlock v{APP_VERSION} is up to date!")
+        show_snack(page, f"Sherlock v{state.app_version} is up to date!")
 
 
 def _build_update_buttons(page: ft.Page, data: dict) -> list[ft.Control]:
@@ -175,14 +241,9 @@ def show_update_dialog(page: ft.Page, update_data: dict | None = None):
                     f"Version {data.get('version', '')} is now available.", size=13
                 ),
                 ft.Text("What's New:", size=13, weight=ft.FontWeight.W_600),
-                ft.Container(
-                    content=ft.Markdown(
-                        data.get("release_notes", ""),
-                        selectable=True,
-                        extension_set=ft.MarkdownExtensionSet.GITHUB_WEB,
-                        on_tap_link=lambda e: _launch(page, e.data),
-                    ),
-                    width=360,
+                ft.Column(
+                    controls=_notes_rows(data.get("release_notes", "")),
+                    spacing=tokens.SPACE_SM,
                 ),
             ],
             spacing=8,
@@ -197,16 +258,11 @@ def show_update_dialog(page: ft.Page, update_data: dict | None = None):
         icon_color = AppColors.PRIMARY
         body = ft.Column(
             controls=[
-                ft.Text(f"✓ Latest version · v{APP_VERSION}", size=13),
+                ft.Text(f"✓ Latest version · v{state.app_version}", size=13),
                 ft.Text("What's New:", size=13, weight=ft.FontWeight.W_600),
-                ft.Container(
-                    content=ft.Markdown(
-                        notes_for(APP_VERSION),
-                        selectable=True,
-                        extension_set=ft.MarkdownExtensionSet.GITHUB_WEB,
-                        on_tap_link=lambda e: _launch(page, e.data),
-                    ),
-                    width=360,
+                ft.Column(
+                    controls=_changelog_rows(state.app_version),
+                    spacing=tokens.SPACE_SM,
                 ),
             ],
             spacing=8,

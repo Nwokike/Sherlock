@@ -25,17 +25,16 @@ def test_active_scan_banner_component():
     assert clicked == [1]
 
 
-def test_results_cache_lru_cap():
+def test_results_cache_keeps_every_query():
     state.results_cache.clear()
     for i in range(35):
         state.set_cached_result(
             MODE_USERNAME, f"user_{i}", {"query": f"user_{i}", "total": 100}
         )
 
-    # Should be capped at 30 items
-    assert len(state.results_cache) == 30
-    # Oldest (user_0 .. user_4) should have been evicted
-    assert state.get_cached_result(MODE_USERNAME, "user_0") is None
+    # No artificial cache cap — every query stays retrievable.
+    assert len(state.results_cache) == 35
+    assert state.get_cached_result(MODE_USERNAME, "user_0") is not None
     assert state.get_cached_result(MODE_USERNAME, "user_34") is not None
 
 
@@ -76,7 +75,10 @@ def test_open_cached_username_result(fake_page):
     assert state.search_mode == MODE_USERNAME
     assert state.current_username == "alice"
     assert state.last_results_username == "alice"
-    assert "GitHub" in state.last_results
+    assert any(
+        getattr(result, "site_name", "") == "GitHub"
+        for result in state.last_results.values()
+    )
     assert len(state.search_progress.found) == 1
     assert state.search_progress.found[0].site_name == "GitHub"
     assert state.search_progress.is_running is False

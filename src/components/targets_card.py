@@ -12,9 +12,6 @@ from flet import Control
 from core import tokens
 from core.theme import AppColors, adaptive_glass_bg, adaptive_glass_border
 
-# Matches the marketing copy used by the search bar hint.
-FALLBACK_TOTAL_LABEL = "5,200+"
-
 
 def TargetsCard(
     selected_count: int,
@@ -38,7 +35,11 @@ def TargetsCard(
         icon = ft.Icons.CHECK_CIRCLE_ROUNDED
     else:
         title = "All networks selected"
-        subtitle = f"Scanning all {total_count or FALLBACK_TOTAL_LABEL} social networks"
+        subtitle = (
+            f"Scanning all {total_count:,} social networks"
+            if total_count
+            else "Scanning every network in the loaded database"
+        )
         icon = ft.Icons.PUBLIC_ROUNDED
 
     return ft.Container(

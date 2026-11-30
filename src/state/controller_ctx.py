@@ -21,8 +21,10 @@ async def _noop_async() -> None:
     """No-op async default."""
 
 
-async def _noop_search(_username: str) -> None:
-    """No-op async default for start_search(username)."""
+async def _noop_search(
+    _username: str, *, only_modules: set[str] | None = None
+) -> None:
+    """No-op async default for start_search/start_email_search."""
 
 
 async def _noop_save_sites(_sites: list[str]) -> None:
@@ -37,9 +39,19 @@ def _noop_dialog(_dialog) -> None:
     """No-op open_sheet(dialog) default (use_dialog portal)."""
 
 
-async def _noop_health() -> dict:
-    """No-op run_db_health() default."""
+async def _noop_health(_sample_size: int | None = 25) -> dict:
+    """No-op run_db_health(sample_size) default."""
     return {}
+
+
+async def _noop_text() -> str:
+    """No-op database_stats() default."""
+    return ""
+
+
+async def _noop_models() -> list[str]:
+    """No-op fetch_ai_models() default."""
+    return []
 
 
 @dataclass
@@ -74,7 +86,10 @@ class ControllerMethods:
     # (identity-preserving across scan re-renders, flet 1.0 P1-2).
     open_sheet: Callable[[object], None] = _noop_dialog
     close_dialog: Callable[[], None] = _noop_sync
-    run_db_health: Callable[[], Awaitable[dict]] = _noop_health
+    run_db_health: Callable[[int | None], Awaitable[dict]] = _noop_health
+    update_database: Callable[[], Awaitable[dict]] = _noop_health
+    database_stats: Callable[[], Awaitable[str]] = _noop_text
+    fetch_ai_models: Callable[[], Awaitable[list[str]]] = _noop_models
     # System/back-button handler injected by AppShell (owns view+tab state).
     handle_system_back: Callable[[], None] = _noop_sync
 

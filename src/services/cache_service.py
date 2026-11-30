@@ -126,7 +126,7 @@ def try_load_compiled_db(source_path: str) -> Any | None:
             return None
 
         # Pickles bind to maigret's class layout (MaigretSite gained
-        # mirrors/stated_fields/unknown_fields in 0.6.6) — a cache written
+        # mirrors/stated_fields/unknown_fields in older maigret) — a cache written
         # by an older maigret must not be unpickled by a newer one.
         if meta.get("maigret_version") != __import__("maigret").__version__:
             return None
@@ -471,7 +471,7 @@ async def prewarm_dns(sites: list[tuple[str, str]], max_hosts: int = 300) -> int
     by every connector. Resolving the scan's domains up-front (bounded,
     small timeout, confirmed-dead hosts skipped via the persistent DNS
     cache) means the request flood mostly finds warm entries instead of
-    firing 5,200 DNS queries through the same pipe.
+    firing every scan DNS query through the same pipe.
 
     `sites` is a list of (site_name, url) pairs; only unique hostnames are
     resolved. Returns the number of hosts successfully warmed.

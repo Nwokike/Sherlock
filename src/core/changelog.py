@@ -3,6 +3,13 @@ date — works fully offline. One line per release; keep the entry for the
 current APP_VERSION in sync when bumping (guarded by tests)."""
 
 CHANGELOG: dict[str, str] = {
+    "2.3.1": (
+        "• PDF Intelligence Dossier saves again: a corrupt cached avatar is now detected, discarded, and skipped instead of aborting the report\n"
+        "• Identity Network Analysis scrolls properly on phones, so hubs and communities are no longer cut off\n"
+        "• Interactive graph viewer works on Android: pyvis templates are read from the packaged site-packages zip\n"
+        "• XMind category sheets generate cleanly without the addSheet warning\n"
+        "• Same live database with 11,000+ platforms and every 2.3.0 feature; this patch is export and viewer fixes only\n"
+    ),
     "2.3.0": (
         "• 11,000+ platforms: Maigret 0.6.7's live database; the exact count is shown in the app and grows with database updates\n"
         "• Every returned field is now shown — dossiers, cards, PDF/HTML/Markdown and graphs render the complete record\n"

@@ -118,6 +118,47 @@ def test_generate_pdf_dossier():
     assert len(pdf) > 1000
 
 
+def test_generate_pdf_dossier_skips_a_corrupt_cached_avatar(tmp_path, monkeypatch):
+    corrupt = tmp_path / "avatar.png"
+    corrupt.write_bytes(b"<html>not an image</html>")
+
+    import services.cache_service as cache_service
+
+    monkeypatch.setattr(
+        cache_service, "ensure_cached_avatar", lambda _url: str(corrupt)
+    )
+    found = [
+        SimpleNamespace(
+            site_name="GitHub",
+            url_user="https://github.com/alice",
+            url_main="https://github.com",
+            status="Claimed",
+            query_time=0.4,
+            tags=["coding"],
+            ids_data=None,
+        )
+    ]
+    enrichments = {
+        "https://github.com/alice": {
+            "name": "Alice",
+            "image": "https://cdn.example.com/alice.png",
+        }
+    }
+
+    pdf = generate_pdf_dossier(
+        username="alice",
+        found=found,
+        not_found=[],
+        errors=[],
+        enrichments=enrichments,
+        total_sites=100,
+        checked_sites=1,
+    )
+    assert pdf is not None
+    assert pdf.startswith(b"%PDF")
+    assert not corrupt.exists(), "the unreadable cache entry should be dropped"
+
+
 def test_generate_xmind_case(tmp_path):
     found = [
         SimpleNamespace(

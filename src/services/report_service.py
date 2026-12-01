@@ -7,6 +7,7 @@ fully on-device without extra dependencies.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import logging
 from datetime import UTC
@@ -416,6 +417,18 @@ def _gold_palette():
     }
 
 
+def _valid_image_file(path: str | Path) -> bool:
+    """True only for a raster image reportlab/PIL can actually open."""
+    try:
+        from PIL import Image
+
+        with Image.open(path) as image:
+            image.verify()
+        return True
+    except Exception:
+        return False
+
+
 def generate_pdf_dossier(
     username: str,
     found: list,
@@ -623,26 +636,40 @@ def generate_pdf_dossier(
 
                     cached = ensure_cached_avatar(img_url)
                     if cached != img_url and Path(cached).is_file():
-                        from reportlab.platypus import Image as RLImage
+                        if not _valid_image_file(cached):
+                            # A CDN error page or truncated download may sit in
+                            # the cache; reportlab raises while wrapping. Drop
+                            # it and let the background warmer replace it.
+                            logger.warning(
+                                "Dropping unreadable cached avatar for %s: %s",
+                                site,
+                                cached,
+                            )
+                            with contextlib.suppress(OSError):
+                                Path(cached).unlink()
+                        else:
+                            from reportlab.platypus import Image as RLImage
 
-                        head_item = Table(
-                            [
+                            head_item = Table(
                                 [
-                                    RLImage(cached, width=30, height=30),
-                                    Paragraph(f"<b>{site}</b>", styles["BodyGold"]),
-                                ]
-                            ],
-                            colWidths=[0.45 * inch, 5.95 * inch],
-                            style=TableStyle(
-                                [
-                                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                                    ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                                    ("RIGHTPADDING", (0, 0), (-1, -1), 4),
-                                    ("TOPPADDING", (0, 0), (-1, -1), 0),
-                                    ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
-                                ]
-                            ),
-                        )
+                                    [
+                                        RLImage(cached, width=30, height=30),
+                                        Paragraph(
+                                            f"<b>{site}</b>", styles["BodyGold"]
+                                        ),
+                                    ]
+                                ],
+                                colWidths=[0.45 * inch, 5.95 * inch],
+                                style=TableStyle(
+                                    [
+                                        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                                        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                                        ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+                                        ("TOPPADDING", (0, 0), (-1, -1), 0),
+                                        ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
+                                    ]
+                                ),
+                            )
                 except Exception as exc:
                     logger.info("PDF avatar embed skipped for %s: %s", site, exc)
             field_table = Table(
@@ -846,7 +873,6 @@ def generate_xmind_case(
             continue
         try:
             cat_sheet = wb.createSheet()
-            wb.addSheet(cat_sheet)
             cat_sheet.setTitle(f"Sherlock — {section_name}")
             cat_root = cat_sheet.getRootTopic()
             cat_root.setTitle(f"{section_name} ({len(results)})")

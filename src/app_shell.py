@@ -862,10 +862,15 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                                 spacing=2,
                             ),
                         ],
-                        tight=True,
                         spacing=0,
+                        scroll=ft.ScrollMode.AUTO,
+                        expand=True,
                     ),
                     width=380,
+                    height=440,
+                    padding=ft.Padding(
+                        tokens.SPACE_SM, 0, tokens.SPACE_SM, 0
+                    ),
                 ),
                 actions=[
                     ft.TextButton(

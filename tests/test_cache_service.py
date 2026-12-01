@@ -183,12 +183,18 @@ def test_ensure_cached_avatar_returns_local_path_when_cached(cache_dir):
 
 
 def test_avatar_download_populates_cache(cache_dir, monkeypatch):
+    import base64
+
     url = "https://cdn.example.com/me.png"
     dest = cache_service.avatar_cache_path(url)
+    png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk"
+        "+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )
 
     class FakeResp:
         status_code = 200
-        content = b"\x89PNG-fake"
+        content = png
 
     class FakeClient:
         def __init__(self, *a, **k):
@@ -210,10 +216,10 @@ def test_avatar_download_populates_cache(cache_dir, monkeypatch):
 
     asyncio.run(schedule_avatar_download(url))
     assert dest.is_file()
-    assert dest.read_bytes() == b"\x89PNG-fake"
+    assert dest.read_bytes() == png
     # Second call is a no-op (already cached).
     asyncio.run(schedule_avatar_download(url))
-    assert dest.read_bytes() == b"\x89PNG-fake"
+    assert dest.read_bytes() == png
 
 
 def test_avatar_download_silent_on_failure(cache_dir, monkeypatch):

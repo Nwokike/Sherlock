@@ -237,6 +237,18 @@ async def schedule_avatar_download(url: str) -> None:
             url, timeout=5.0, headers={"User-Agent": "Sherlock/2.x"}
         )
         if resp.status_code == 200 and resp.content:
+            try:
+                import io
+
+                from PIL import Image
+
+                with Image.open(io.BytesIO(resp.content)) as image:
+                    image.verify()
+            except Exception:
+                logger.warning(
+                    "Avatar not cached (not a readable image): %s", url[:80]
+                )
+                return
             _write_atomic(dest, lambda fh: fh.write(resp.content))
         else:
             # Visible, not swallowed (owner rule): routine CDN misses

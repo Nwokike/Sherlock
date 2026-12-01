@@ -140,6 +140,11 @@ class TestXmindUpgrade:
         )
         assert out is not None and out.exists()
         assert out.stat().st_size > 500  # content.json + metadata written
+        import xmind
+
+        wb = xmind.load(str(out))
+        titles = [sheet.getTitle() for sheet in wb.getSheets()]
+        assert any(title.startswith("Sherlock —") for title in titles)
 
 
 class TestClientActions:

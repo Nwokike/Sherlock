@@ -10,6 +10,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from jinja2 import BaseLoader, Environment, TemplateNotFound
+
 logger = logging.getLogger(__name__)
 
 _NETWORKX_AVAILABLE = False
@@ -355,6 +357,45 @@ def export_cypher(G: Any) -> str:
     return "\n".join(lines) + "\n"
 
 
+class _PyvisTemplateLoader(BaseLoader):
+    """Read pyvis templates through importlib resources, including zip paths.
+
+    pyvis ships a `FileSystemLoader` rooted at its package directory. Android
+    packages site-packages as `sitepackages.zip`, so that loader reports
+    `'template.html' not found` even though the template exists inside the zip.
+    """
+
+    def get_source(self, environment, template):
+        try:
+            from importlib.resources import files
+
+            text = (
+                files("pyvis")
+                .joinpath("templates")
+                .joinpath(template)
+                .read_text(encoding="utf-8")
+            )
+            return text, template, lambda: True
+        except Exception:
+            pass
+
+        import sys
+        import zipfile
+
+        for entry in sys.path:
+            if not str(entry).endswith(".zip"):
+                continue
+            try:
+                with zipfile.ZipFile(entry) as archive:
+                    text = archive.read(
+                        f"pyvis/templates/{template}"
+                    ).decode("utf-8")
+                return text, template, lambda: True
+            except (KeyError, OSError, zipfile.BadZipFile):
+                continue
+        raise TemplateNotFound(template)
+
+
 def export_pyvis_html(G: Any, out_path: Any) -> Any:
     """Write a self-contained interactive graph (P4-6, pyvis inline CDN).
 
@@ -378,6 +419,9 @@ def export_pyvis_html(G: Any, out_path: Any) -> Any:
             directed=False,
             cdn_resources="in_line",
         )
+        # Android ships pyvis inside sitepackages.zip; its default
+        # FileSystemLoader cannot see the template tree there.
+        net.templateEnv = Environment(loader=_PyvisTemplateLoader())
         for n, d in G.nodes(data=True):
             net.add_node(
                 n,

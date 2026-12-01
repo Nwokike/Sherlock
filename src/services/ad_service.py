@@ -64,6 +64,8 @@ class AdService:
         self._consent_manager = None
         self._privacy_options_required: bool | None = None
         self._is_shutting_down: bool = False
+        self._fresh_pending = False
+        self._fresh_queued_at = 0.0
 
     @property
     def interstitial_id(self) -> str:
@@ -234,6 +236,18 @@ class AdService:
                     self.INTERSTITIAL_MIN_INTERVAL_SEC,
                 )
                 return False
+        if self._fresh_pending:
+            # A fresh ad shows itself asynchronously. Do not queue another
+            # while it is pending; expire the guard if the native load never
+            # reports back.
+            if time.monotonic() - self._fresh_queued_at < 30.0:
+                logger.debug("AdService: fresh interstitial still pending")
+                return False
+            self._fresh_pending = False
+            if self._shown_interstitial is not None:
+                _release_service(self.page.services, self._shown_interstitial)
+                self._shown_interstitial = None
+
         if self.interstitial is not None:
             ad_to_show = self.interstitial
             self.interstitial = None
@@ -261,26 +275,47 @@ class AdService:
         # registers under the event-handler page context, then shows itself
         # the moment the native side finishes loading (spaninsight pattern).
         try:
+            holder: dict = {}
 
             async def _show(e):
-                await e.control.show()
-                logger.debug("InterstitialAd shown (fresh instance)")
+                try:
+                    await e.control.show()
+                    # Stamp only once the ad actually showed; a failed load
+                    # must not consume the 60 s window.
+                    type(self)._last_interstitial_at = time.monotonic()
+                    logger.debug("InterstitialAd shown (fresh instance)")
+                except Exception as exc:
+                    type(self)._last_interstitial_at = None
+                    logger.warning("Fresh interstitial show failed: %s", exc)
+                finally:
+                    self._fresh_pending = False
+
+            def _load_failed(e):
+                type(self)._last_interstitial_at = None
+                self._fresh_pending = False
+                failed = holder.get("ad")
+                if failed is not None and self._shown_interstitial is failed:
+                    self._shown_interstitial = None
+                    _release_service(self.page.services, failed)
+                logger.warning(
+                    "InterstitialAd load error: %s", getattr(e, "data", e)
+                )
 
             ad = fta.InterstitialAd(
                 unit_id=self.interstitial_id,
                 on_load=lambda e: self.page.run_task(_show, e),
-                on_error=lambda e: logger.warning(
-                    "InterstitialAd load error: %s", getattr(e, "data", e)
-                ),
+                on_error=_load_failed,
                 on_close=self._handle_close,
             )
+            holder["ad"] = ad
         except Exception as e:
             logger.warning("AdService: fresh interstitial construction failed: %s", e)
             return False
         self._shown_interstitial = ad
         if ad not in self.page.services:
             self.page.services.append(ad)
-        type(self)._last_interstitial_at = time.monotonic()
+        self._fresh_pending = True
+        self._fresh_queued_at = time.monotonic()
         logger.info("AdService: fresh interstitial queued — it will show on load")
         return True
 

@@ -44,6 +44,9 @@ except ImportError:  # desktop/test installs without the plugin
 # the scan and be released by the job that ends it (process death releases it).
 _cpu_lock = None
 _cpu_warned = False
+_cpu_renew_task: asyncio.Task | None = None
+_CPU_LOCK_TIMEOUT_MS = 30 * 60 * 1000
+_CPU_LOCK_RENEW_S = 20 * 60
 
 
 def _android_activity():
@@ -104,7 +107,7 @@ def _on_android() -> bool:
 
 
 def _acquire_cpu_lock() -> None:
-    global _cpu_lock, _cpu_warned
+    global _cpu_lock, _cpu_warned, _cpu_renew_task
     if _cpu_lock is not None:
         return
     app = _android_app()
@@ -115,6 +118,7 @@ def _acquire_cpu_lock() -> None:
                 "Partial CPU wake lock unavailable: no Android application context"
             )
         return
+    renewable = False
     try:
         from jnius import autoclass
 
@@ -123,18 +127,47 @@ def _acquire_cpu_lock() -> None:
         lock = power.newWakeLock(
             manager.PARTIAL_WAKE_LOCK, "sherlock:scan"
         )
-        # 30 minutes is a safety ceiling; normal scans finish far sooner.
-        lock.acquire(30 * 60 * 1000)
+        # Non-reference-counted so the renewal coroutine can re-arm the same
+        # 30-minute timeout without leaking an extra held reference.
+        try:
+            lock.setReferenceCounted(False)
+            renewable = True
+        except Exception:
+            pass
+        lock.acquire(_CPU_LOCK_TIMEOUT_MS)
         _cpu_lock = lock
         logger.info("Partial CPU wake lock acquired")
+        if renewable:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                return
+            _cpu_renew_task = loop.create_task(_renew_cpu_lock())
     except Exception as exc:
         if not _cpu_warned:
             _cpu_warned = True
             logger.warning("Partial CPU wake lock unavailable: %s", exc)
 
 
+async def _renew_cpu_lock() -> None:
+    """Re-arm the timeout so scans longer than 30 minutes keep the CPU lock."""
+    while True:
+        await asyncio.sleep(_CPU_LOCK_RENEW_S)
+        lock = _cpu_lock
+        if lock is None:
+            return
+        try:
+            lock.acquire(_CPU_LOCK_TIMEOUT_MS)
+            logger.debug("Partial CPU wake lock renewed")
+        except Exception as exc:
+            logger.debug("Partial CPU wake lock renewal failed: %s", exc)
+
+
 def _release_cpu_lock() -> None:
-    global _cpu_lock
+    global _cpu_lock, _cpu_renew_task
+    renew, _cpu_renew_task = _cpu_renew_task, None
+    if renew is not None and not renew.done():
+        renew.cancel()
     lock, _cpu_lock = _cpu_lock, None
     if lock is None:
         return
@@ -278,7 +311,9 @@ class NotificationService:
         if self.wakelock is None or on == self._wakelock_on:
             return
         try:
-            await (self.wakelock.enable() if on else self.wakelock.disable())
+            await asyncio.wait_for(
+                self.wakelock.enable() if on else self.wakelock.disable(), 5.0
+            )
             self._wakelock_on = on
         except Exception as exc:
             logger.debug("wakelock set(%s) failed: %s", on, exc)

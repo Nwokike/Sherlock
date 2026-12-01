@@ -217,6 +217,52 @@ def test_progress_throttle_is_per_mode(monkeypatch):
     assert len(calls) == 2
 
 
+def test_static_summary_waits_for_an_inflight_sync():
+    class _BlockingService(_FakeService):
+        def __init__(self):
+            super().__init__()
+            self.entered = asyncio.Event()
+            self.release = asyncio.Event()
+            self.events = []
+
+        async def update(self, body, checked, total, mode, target):
+            self.events.append("update-start")
+            self.entered.set()
+            await self.release.wait()
+            self.events.append("update-end")
+            await super().update(body, checked, total, mode, target)
+
+        async def show_summary(self, count, mode=None, target=""):
+            self.events.append("summary")
+            await super().show_summary(count, mode, target)
+
+    async def scenario():
+        fake = _BlockingService()
+        ns.center._service = fake
+        state.username_progress = SimpleNamespace(
+            checked_sites=1, total_sites=10, found=[]
+        )
+        registry.begin("username", "alice", object())
+
+        sync = asyncio.create_task(ns.center._sync_notifications())
+        await fake.entered.wait()
+        ns.center.activity_destroyed()
+        await asyncio.sleep(0.01)
+        # The summary must not jump ahead of the sync already holding the lock.
+        assert "summary" not in fake.events
+
+        fake.release.set()
+        await sync
+        await asyncio.sleep(0.02)
+        assert fake.events.index("summary") > fake.events.index("update-end")
+
+        fake.events.clear()
+        await ns.center._sync_notifications()
+        assert "update-start" not in fake.events
+
+    asyncio.run(scenario())
+
+
 def test_center_finishes_the_fgs_and_posts_a_result():
     async def scenario():
         fake = _FakeService()

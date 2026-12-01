@@ -167,6 +167,26 @@ def test_show_interstitial_after_close_does_not_build_an_ad():
     assert ad_service._shown_interstitial is None
 
 
+def test_failed_fresh_load_does_not_consume_the_cooldown(monkeypatch):
+    class _FakeAd:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+    monkeypatch.setattr(fta, "InterstitialAd", _FakeAd)
+    ad_service = _mobile_service()
+    assert _run(ad_service.show_interstitial()) is True
+    ad = ad_service._shown_interstitial
+    assert ad_service._fresh_pending is True
+
+    class _Error:
+        data = "no fill"
+
+    ad.kwargs["on_error"](_Error())
+    assert AdService._last_interstitial_at is None
+    assert ad_service._fresh_pending is False
+    assert ad_service._shown_interstitial is None
+
+
 def test_show_interstitial_respects_the_consent_gate(caplog):
     ad_service = _mobile_service()
     ad_service._can_request_ads = False

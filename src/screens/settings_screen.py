@@ -1915,10 +1915,10 @@ def SettingsScreen(banner: Control | None = None) -> Control:
             model_ids,
             state.ai_model if state.ai_model in model_ids else model_ids[0],
             _on_ai_model,
-            tooltip="Every model the Kiri Router offers",
+            tooltip="Every model the LM Router offers",
             labels=model_labels,
         )
-        model_subtitle = f"{len(model_ids)} model(s) from the Kiri Router"
+        model_subtitle = f"{len(model_ids)} model(s) from the LM Router"
     else:
         model_control = ft.Text(
             "Waiting for the router's model list…",
@@ -1958,7 +1958,7 @@ def SettingsScreen(banner: Control | None = None) -> Control:
         [
             _setting_row(
                 ft.Icons.ROUTER_ROUNDED,
-                "Kiri Router",
+                "LM Router",
                 "Local model gateway — starts with the app and stays running.",
             ),
             router_detail,
@@ -1967,7 +1967,7 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                 ft.Icons.SUBJECT_ROUNDED,
                 "What it does",
                 "Adds a narrative investigation summary to exported reports. "
-                "The report is sent through your local Kiri Router to the "
+                "The report is sent through your local LM Router to the "
                 "model you select.",
             ),
             _divider(),

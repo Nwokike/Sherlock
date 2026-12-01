@@ -134,3 +134,80 @@ def test_concurrent_database_loads_share_one_parse(monkeypatch):
         assert len(calls) == 1
 
     asyncio.run(scenario())
+
+
+def test_username_cancel_stops_the_maigret_task(monkeypatch):
+    """The UI must not report 'cancelled' while Maigret keeps scanning."""
+    import asyncio
+    import threading
+
+    import services.cache_service as cache_service
+    import services.sherlock_service as service_module
+
+    started = threading.Event()
+
+    async def fake_prewarm(_sites):
+        return None
+
+    async def fake_maigret(**_kwargs):
+        started.set()
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(cache_service, "prewarm_dns", fake_prewarm)
+    monkeypatch.setattr(service_module, "maigret_search", fake_maigret)
+
+    cancel = threading.Event()
+    result = {}
+
+    def run_worker():
+        result["progress"] = service_module._run_maigret_worker_thread(
+            targets=["alice"],
+            sites_to_scan={"site": object()},
+            proxy=None,
+            timeout=1,
+            max_conns=1,
+            dns_res="threaded",
+            extract_info=False,
+            retry_count=0,
+            cancel_event=cancel,
+            on_progress_cb=lambda _progress: None,
+        )
+
+    worker = threading.Thread(target=run_worker, daemon=True)
+    worker.start()
+    assert started.wait(2.0)
+    cancel.set()
+    worker.join(3.0)
+
+    assert not worker.is_alive(), "cancelled Maigret task is still running"
+    assert result["progress"].is_cancelled is True
+
+
+def test_new_username_run_does_not_revive_the_old_token(monkeypatch):
+    """The exact 11:25 bug: clearing a shared token revived the old scan."""
+    import asyncio
+    import threading
+
+    import services.sherlock_service as service_module
+
+    captured = {}
+
+    def fake_worker(**kwargs):
+        captured.update(kwargs)
+        return service_module.SearchProgress(username="alice", total_sites=1)
+
+    monkeypatch.setattr(service_module, "_run_maigret_worker_thread", fake_worker)
+    service = service_module.SherlockService()
+    service._sites_dict = {"site": object()}
+    from core.state import state
+
+    state.selected_sites = []
+    old = threading.Event()
+    old.set()
+    service._thread_cancel = old
+
+    asyncio.run(service.search("alice", on_progress=lambda _progress: None))
+
+    assert captured["cancel_event"] is not old
+    assert old.is_set(), "the old run's cancellation must stay set"
+    assert captured["cancel_event"].is_set() is False

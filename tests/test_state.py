@@ -112,3 +112,27 @@ class TestAppStateObservable:
     def test_version_counter(self, app_state):
         app_state.progress_version = 1
         assert app_state.progress_version == 1
+
+
+def test_write_from_a_destroyed_page_still_applies(app_state, monkeypatch):
+    """A surviving scan may write after Android destroyed its page."""
+    import core.state as state_module
+    from services.ui_binding import binding
+
+    original = state_module.Observable._notify
+
+    def destroyed(self, field):
+        if field == "late_write_probe" or field == "history":
+            raise RuntimeError("An attempt to fetch destroyed session.")
+        return original(self, field)
+
+    monkeypatch.setattr(state_module.Observable, "_notify", destroyed)
+    repaints = []
+    monkeypatch.setattr(binding, "notify", lambda: repaints.append(1))
+
+    app_state.late_write_probe = "kept"
+    assert app_state.late_write_probe == "kept"
+    app_state.history.insert(0, {"username": "kept"})
+    assert app_state.history[0]["username"] == "kept"
+    assert len(repaints) == 2
+    del app_state.late_write_probe

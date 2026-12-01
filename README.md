@@ -45,7 +45,7 @@
 | **TLS Profile Email Checks** | curl-cffi profiles (Chrome 131 / Android / 120) for holehe-v2's 18 impersonation-backed validators; the other 163 use plain HTTP (mostly HTTP/1.1). |
 | **Profile Enrichment** | `socid-extractor` (272 schemes) — avatar, bio, followers, location, company, verified, personal links. Basic (fast) / Full (API mutations) modes. |
 | **Intelligence Dossiers** | Gold PDF Dossier, XMind Mind Map (.xmind), Identity Network Analysis, JSON, CSV, and TXT exports — all generated on-device. |
-| **AI Analysis Export** | Optional narrative investigation summary produced through the built-in Kiri Router and saved as Markdown — no API key and no cloud account. The report is sent to the model you select. |
+| **AI Analysis Export** | Optional narrative investigation summary produced through the built-in LM Router and saved as Markdown — no API key and no cloud account. The report is sent to the model you select. |
 | **6-Layer On-Device Cache** | Compiled database pickle (2.88× faster cold start), avatar images, report fingerprints, geo lookups, inverted tag indices, and TTL DNS cache. |
 | **Fast Offline Scans** | Local-first database — scan instantly without an initial download. |
 | **Selective Target Scope** | Scan depth (All live / Top 5,000 / Top 2,500 / Top 1,000 / Top 500), custom manifest support, and per-category network browsing. |

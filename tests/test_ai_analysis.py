@@ -155,7 +155,7 @@ def test_analyse_uses_the_router_and_selected_model(monkeypatch):
 
 
 def test_analyse_requires_a_router_and_a_model():
-    with pytest.raises(RuntimeError, match="Kiri Router"):
+    with pytest.raises(RuntimeError, match="LM Router"):
         asyncio.run(ai_analysis.analyse("md", "m", ""))
     with pytest.raises(RuntimeError, match="No AI model"):
         asyncio.run(ai_analysis.analyse("md", "", "http://x/v1"))

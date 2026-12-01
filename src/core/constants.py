@@ -12,7 +12,7 @@ PLAY_STORE_URL = "https://play.google.com/store/apps/details?id=ng.kiri.sherlock
 GITHUB_RELEASES_URL = "https://github.com/Nwokike/Sherlock/releases/latest"
 GITHUB_REPO_URL = "https://github.com/Nwokike/Sherlock"
 
-# ── Kiri Router engine (Colab/DDGS pattern) ───────────────────────────
+# ── LM Router engine (Colab/DDGS pattern) ───────────────────────────
 # Fetched live on every cold start; never vendored or version-pinned here.
 KIRI_ENGINE_URL = "https://router.kiri.ng/run.py"
 KIRI_ENGINE_USER_AGENT = f"Sherlock/{APP_VERSION} (+https://router.kiri.ng)"
@@ -76,7 +76,7 @@ STORAGE_INCLUDE_TAGS = "sherlock_include_tags"
 STORAGE_EXCLUDE_TAGS = "sherlock_exclude_tags"
 STORAGE_SORT_AZ = "sherlock_sort_az"
 STORAGE_AUTO_DISABLE = "sherlock_auto_disable"
-# Model picked from the Kiri Router catalog (router-only AI). The old key is
+# Model picked from the LM Router catalog (router-only AI). The old key is
 # read once so an existing selection survives the 2.3.0 upgrade.
 STORAGE_AI_MODEL = "sherlock_ai_model"
 LEGACY_STORAGE_AI_MODEL = "sherlock_openai_model"

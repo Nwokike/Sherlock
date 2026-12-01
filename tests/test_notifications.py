@@ -188,6 +188,32 @@ def test_old_page_cannot_destroy_the_new_pages_notifications():
     asyncio.run(scenario())
 
 
+def test_activity_destroyed_natively_cancels_stale_progress(monkeypatch):
+    monkeypatch.setattr(ns, "ftn", _fake_ftn())
+    native = []
+    monkeypatch.setattr(
+        ns,
+        "_native_cancel_notification",
+        lambda *ids: native.append(ids) or True,
+    )
+    page = SimpleNamespace(
+        platform=ft.PagePlatform.ANDROID,
+        services=[],
+        run_task=lambda fn, *a, **k: None,
+    )
+    service = ns.NotificationService(page)
+    ns.center._service = service
+    registry.begin("username", "alice", object())
+
+    async def scenario():
+        ns.center.activity_destroyed()
+        await asyncio.sleep(0)
+        assert native
+        assert set(native[0]) == set(ns.PROGRESS_IDS.values())
+
+    asyncio.run(scenario())
+
+
 def test_destroyed_activity_ignores_late_progress_syncs():
     async def scenario():
         fake = _FakeService()
@@ -375,6 +401,7 @@ def _fake_ftn():
         AndroidImportance=SimpleNamespace(LOW="LOW"),
         AndroidServiceStartType=SimpleNamespace(STICKY="STICKY"),
         AndroidForegroundServiceType=SimpleNamespace(DATA_SYNC="DATA_SYNC"),
+        AndroidFlag=SimpleNamespace(NO_CLEAR=32, ONGOING_EVENT=2),
     )
 
 
@@ -502,3 +529,21 @@ def test_service_stop_disables_the_service(monkeypatch):
     assert service._fgs_running is False
     assert service.notifications.stops == 1
     assert service._wakelock_on is False
+
+
+def test_static_summary_is_ongoing_and_not_clearable(monkeypatch):
+    monkeypatch.setattr(ns, "ftn", _fake_ftn())
+    page = SimpleNamespace(
+        platform=ft.PagePlatform.ANDROID,
+        services=[],
+        run_task=lambda fn, *a, **k: None,
+    )
+    service = ns.NotificationService(page)
+    asyncio.run(service.show_summary(2, "username", "alice"))
+
+    call = service.notifications.fgs[0]
+    android = call["options"][1]["android"][1]
+    assert android["ongoing"] is True
+    assert android["auto_cancel"] is False
+    assert android["additional_flags"] == 32
+    assert "Cancel all" == call["actions"][0][1]["title"]

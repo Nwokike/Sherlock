@@ -409,6 +409,8 @@ class TestEmailService:
             proxy,
             on_progress,
             retry_failed=False,
+            cancel_event=None,
+            run_id=0,
         ):
             seen["modules"] = set(modules)
             seen["retry"] = retry_failed

@@ -494,7 +494,7 @@ Exposed and verified one-by-one against `maigret 0.6.7`: timeout, retries, max c
 DNS resolver, parsing, enrichment, recursion, id ignore list, proxy, I2P, cookies, domain checks,
 Cloudflare/FlareSolverr bypass, permutation, include/exclude tags, depth/top-sites, selected sites,
 disabled sites, custom DB, live DB update (SHA-256 verified), DB statistics, self-check with
-recommendations, A-Z vs engine result order, and AI analysis through the local Kiri Router
+recommendations, A-Z vs engine result order, and AI analysis through the local LM Router
 (live `/models` catalog; no API-key settings).
 Tor remains intentionally excluded (broken on Android by owner decision). `tests/test_engine_options.py`
 captures the kwargs Maigret receives so no option can silently become a no-op.
@@ -503,7 +503,7 @@ captures the kwargs Maigret receives so no option can silently become a no-op.
 
 AI in Sherlock is not a chat assistant. It is one optional export that turns the finished
 Markdown dossier into a narrative investigation summary. The app therefore ships no external
-OpenAI-compatible key/base settings. The Kiri Router starts with the app and is supervised for the
+OpenAI-compatible key/base settings. The LM Router starts with the app and is supervised for the
 whole session (attach to an existing router, otherwise fetch and embed `router.kiri.ng/run.py`),
 and Settings shows its live status plus the full model catalog. Every real model the router
 offers is selectable — high and medium rank first and the fastest of those is the default, but

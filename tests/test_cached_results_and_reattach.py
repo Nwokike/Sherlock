@@ -8,6 +8,7 @@ from core.constants import MODE_EMAIL, MODE_USERNAME
 from core.state import state
 from main import AppController
 from services.email_service import EmailSearchProgress
+from services.job_registry import registry
 from services.sherlock_service import SearchProgress
 
 
@@ -197,6 +198,76 @@ def test_cached_username_does_not_kill_a_live_email_scan(fake_page):
     assert state.email_searching is True
     assert state.is_searching is True
     assert state.email_progress is live
+
+
+def test_resume_surface_follows_the_one_live_scan(fake_page):
+    controller = AppController(fake_page)
+    state.search_mode = MODE_EMAIL
+    state.username_searching = True
+    state.is_searching = True
+    live = SearchProgress(username="alice", total_sites=100, is_running=True)
+    state.username_progress = live
+    registry.begin(MODE_USERNAME, "alice", object())
+
+    controller._select_resume_surface()
+    assert state.search_mode == MODE_USERNAME
+    assert state.search_progress is live
+    assert state.pending_view is None
+
+
+def test_resume_surface_does_not_guess_between_two_live_scans(fake_page):
+    controller = AppController(fake_page)
+    state.search_mode = MODE_EMAIL
+    state.username_searching = True
+    state.email_searching = True
+    state.is_searching = True
+    registry.begin(MODE_USERNAME, "alice", object())
+    registry.begin(MODE_EMAIL, "a@b.co", object())
+
+    controller._select_resume_surface()
+    assert state.pending_view == "dashboard"
+    assert state.search_mode == MODE_EMAIL
+
+
+def test_resume_surface_clears_a_stale_mode_flag(fake_page):
+    controller = AppController(fake_page)
+    state.search_mode = MODE_USERNAME
+    state.username_searching = True
+    state.email_searching = True  # stale from a scan that already died
+    state.is_searching = True
+    state.username_progress = SearchProgress(username="alice", is_running=True)
+    registry.begin(MODE_USERNAME, "alice", object())
+
+    controller._select_resume_surface()
+    assert state.username_searching is True
+    assert state.email_searching is False
+    assert state.is_searching is True
+
+
+def test_resume_surface_waits_for_the_first_progress_snapshot(fake_page):
+    controller = AppController(fake_page)
+    state.search_mode = MODE_EMAIL
+    state.username_progress = None
+    registry.begin(MODE_USERNAME, "alice", object())
+
+    controller._select_resume_surface()
+    assert state.pending_view == "dashboard"
+    assert state.search_mode == MODE_USERNAME
+    assert state.is_searching is True
+
+
+def test_resume_surface_respects_a_notification_intent(fake_page):
+    controller = AppController(fake_page)
+    state.pending_view = "results"
+    state.pending_target = "alice"
+    state.search_mode = MODE_EMAIL
+    state.username_searching = True
+    registry.begin(MODE_USERNAME, "alice", object())
+
+    controller._select_resume_surface()
+    assert state.pending_view == "results"
+    assert state.pending_target == "alice"
+    assert state.search_mode == MODE_EMAIL
 
 
 def test_smart_reattach_to_ongoing_search(fake_page):

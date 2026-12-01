@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import logging
+
 import flet as ft
 from flet.components.observable import Observable
 
 from core.constants import APP_BUILD_NUMBER, APP_VERSION, MODE_USERNAME
+
+logger = logging.getLogger("state")
 
 
 @ft.observable
@@ -19,6 +23,35 @@ class AppState:
             object.__setattr__(self, name, value)
             return
         Observable.__setattr__(self, name, value)
+
+    def _notify(self, field: str | None):
+        """Notify subscribers, tolerating a page that Android destroyed.
+
+        Scan tasks outlive their page. Attribute writes and observable-list
+        mutations both end here, and Flet's component scheduler raises when
+        the writing task's page session is gone. The state value has already
+        been applied; keep it and repaint the current page instead of aborting
+        the surviving scan.
+        """
+        if getattr(self, "_state_write_recovery", False):
+            return
+        try:
+            Observable._notify(self, field)
+        except RuntimeError as exc:
+            if "destroyed session" not in str(exc):
+                raise
+            object.__setattr__(self, "_state_write_recovery", True)
+            logger.debug(
+                "State write %r outlived its page; applying globally", field
+            )
+            try:
+                from services.ui_binding import binding
+
+                binding.notify()
+            except Exception:
+                pass
+            finally:
+                object.__setattr__(self, "_state_write_recovery", False)
 
     # --- Top-level flags ---
     is_loading: bool = False
@@ -147,11 +180,11 @@ class AppState:
     # DB health: persist flagged sites as scan exclusions.
     auto_disable_unhealthy: bool = True
     # AI Analysis export — router-only. The selected model id and the live
-    # catalog rows (id, tier, latency, label) come from the Kiri Router.
+    # catalog rows (id, tier, latency, label) come from the LM Router.
     ai_model: str = ""
     ai_models: list | None = None
     ai_model_rows: list | None = None
-    # Local Kiri Router (Colab pattern): always running while the app is up.
+    # Local LM Router (Colab pattern): always running while the app is up.
     ai_router_url: str = ""
     # Router lifecycle, published by services.router on every real change:
     # starting | ready | stopped | unavailable (Colab/DDGS contract).

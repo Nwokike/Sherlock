@@ -401,7 +401,7 @@ def test_settings_ai_card_is_live_router_and_all_tiers():
     ]
     texts = _extract_texts(_mount_screen(lambda: SettingsScreen()))
     joined = "\n".join(texts)
-    assert "Kiri Router" in joined
+    assert "LM Router" in joined
     assert "Running on 127.0.0.1:8083" in joined
     assert "What it does" in joined
     assert "tiny-model" in joined

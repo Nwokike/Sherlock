@@ -249,12 +249,12 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                             generate_markdown_report,
                         )
 
-                        # Router-only: the Kiri Router runs for the whole
+                        # Router-only: the LM Router runs for the whole
                         # session and accepts any bearer token.
                         ai_base = await router.router_base()
                         if not ai_base:
                             raise ValueError(
-                                "The Kiri Router is not running yet — open "
+                                "The LM Router is not running yet — open "
                                 "Settings → AI Analysis and retry."
                             )
                         app_state.ai_router_url = ai_base
@@ -999,7 +999,7 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                                     weight=ft.FontWeight.W_600,
                                 ),
                                 subtitle=ft.Text(
-                                    "Narrative summary from your local Kiri Router"
+                                    "Narrative summary from your local LM Router"
                                 ),
                                 leading=ft.Icon(
                                     ft.Icons.SMART_TOY_ROUNDED,

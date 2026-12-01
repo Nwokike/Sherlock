@@ -160,7 +160,7 @@ async def _request(markdown_report: str, model: str, base_url: str) -> str:
             "The model took too long to answer. Try again or choose another model."
         ) from exc
     except httpx.RequestError as exc:
-        raise RuntimeError(f"Could not reach the Kiri Router: {exc}") from exc
+        raise RuntimeError(f"Could not reach the LM Router: {exc}") from exc
     except Exception as exc:
         logger.warning("AI analysis request failed: %s", exc)
         raise RuntimeError(f"AI analysis failed: {exc}") from exc
@@ -169,7 +169,7 @@ async def analyse(markdown_report: str, model: str, base_url: str) -> str:
     """Run the analyst prompt against the local router's chat endpoint."""
     if not base_url:
         raise RuntimeError(
-            "The Kiri Router is not running yet — open Settings → AI Analysis."
+            "The LM Router is not running yet — open Settings → AI Analysis."
         )
     if not model:
         raise RuntimeError(

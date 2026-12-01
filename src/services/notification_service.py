@@ -178,6 +178,31 @@ def _release_cpu_lock() -> None:
         logger.debug("Partial CPU wake lock release failed: %s", exc)
 
 
+def _native_cancel_notification(*notification_ids: int) -> bool:
+    """Cancel notification IDs directly, even with no live Flet session.
+
+    On activity destruction the Dart bridge can already be gone, so the
+    plugin's `cancel()` never reaches Android. The per-mode progress rows
+    would otherwise survive as dead, unresponsive notifications next to the
+    static background summary.
+    """
+    context = _android_app()
+    if context is None:
+        return False
+    try:
+        manager = context.getSystemService("notification")
+        for notification_id in notification_ids:
+            manager.cancel(int(notification_id))
+        logger.info(
+            "Cancelled notifications natively: %s",
+            ", ".join(str(i) for i in notification_ids),
+        )
+        return True
+    except Exception as exc:
+        logger.debug("Native notification cancel failed: %s", exc)
+        return False
+
+
 def _native_stop_foreground() -> bool:
     """Best-effort native stop when no Flet page can issue the plugin call."""
     context = _android_app()
@@ -319,6 +344,12 @@ class NotificationService:
             logger.debug("wakelock set(%s) failed: %s", on, exc)
 
     # --- foreground service ------------------------------------------
+    @staticmethod
+    def _no_clear_flag():
+        """Android flag that keeps this notification through 'Clear all'."""
+        flag = getattr(ftn, "AndroidFlag", None)
+        return getattr(flag, "NO_CLEAR", None)
+
     def _options(self, progress=None):
         assert ftn is not None
         return ftn.NotificationOptions(
@@ -331,6 +362,8 @@ class NotificationService:
                     enable_vibration=False,
                 ),
                 ongoing=True,
+                auto_cancel=False,
+                additional_flags=self._no_clear_flag(),
                 silent=True,
                 only_alert_once=True,
                 progress=progress,
@@ -422,6 +455,7 @@ class NotificationService:
                             ongoing=True,
                             only_alert_once=True,
                             auto_cancel=False,
+                            additional_flags=self._no_clear_flag(),
                         )
                     ),
                 ),
@@ -439,6 +473,8 @@ class NotificationService:
             )
         except Exception as exc:
             logger.debug("progress notification cancel failed: %s", exc)
+            if self._is_android():
+                _native_cancel_notification(PROGRESS_IDS[mode])
 
     async def show_summary(
         self, count: int, mode: str | None = None, target: str = ""
@@ -634,6 +670,12 @@ class NotificationCenter:
         service = self._service
         if service is None:
             return
+
+        # Drop the dead per-mode progress rows immediately. The Dart bridge is
+        # already failing by the time Android destroys the activity, so the
+        # plugin call below cannot be relied on for this cleanup.
+        if hasattr(service, "_is_android") and service._is_android():
+            _native_cancel_notification(*PROGRESS_IDS.values())
 
         # Invalidate every queued/in-flight progress sync before the summary
         # lands, or a late numeric update can overwrite the static text.

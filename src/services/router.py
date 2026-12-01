@@ -1,4 +1,4 @@
-"""Kiri Router lifecycle — the exact Colab/DDGS attach-or-embed contract.
+"""LM Router lifecycle — the exact Colab/DDGS attach-or-embed contract.
 
 A router already running on this device is adopted, never duplicated. If
 none answers, the engine fetched LIVE from router.kiri.ng is embedded and
@@ -55,7 +55,7 @@ def _publish_status(status: str, port: int | None) -> None:
 
 
 async def _probe_existing_router() -> int | None:
-    """Scan the gateway port range; accept only a real Kiri Router."""
+    """Scan the gateway port range; accept only a real LM Router."""
     global _probe_miss_until
     now = time.monotonic()
     if now < _probe_miss_until:
@@ -186,7 +186,7 @@ async def _ensure_router_locked(*, verify: bool = False) -> int | None:
             _router_port = bound
         _probe_miss_until = 0.0
         _router_failed_until = 0.0
-        logger.info("Kiri Router embedded on %s", bound)
+        logger.info("LM Router embedded on %s", bound)
         _publish_status("ready", bound)
         return bound
     except EngineUnavailable as exc:

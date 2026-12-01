@@ -291,6 +291,47 @@ class AppController:
         except Exception:
             pass
 
+    def _select_resume_surface(self) -> None:
+        """Land on the surface that matches what is actually still running.
+
+        The saved `search_mode` is the last mode the user looked at, not the
+        mode of a scan that survived the activity recreation. Without this, a
+        live username scan reopened onto the finished email Results.
+        """
+        if state.pending_view:
+            return
+        active = [
+            job
+            for job in registry.active()
+            if job.mode in (MODE_USERNAME, MODE_EMAIL)
+        ]
+        if not active:
+            return
+        live_modes = {job.mode for job in active}
+        state.username_searching = MODE_USERNAME in live_modes
+        state.email_searching = MODE_EMAIL in live_modes
+        state.is_searching = True
+        if len(active) > 1:
+            # Two scans are live: the dashboard banners show both and let the
+            # user pick; guessing one mode would hide the other.
+            state.pending_view = "dashboard"
+            return
+        mode = active[0].mode
+        previous_mode = state.search_mode
+        state.search_mode = mode
+        if mode != previous_mode:
+            state.results_tab = 0
+            state.results_filter = ""
+            state.filter_reset_version += 1
+        progress = (
+            state.email_progress if mode == MODE_EMAIL else state.username_progress
+        )
+        if progress is None:
+            # The job exists but has not published its first snapshot yet.
+            state.pending_view = "dashboard"
+            return
+        state.search_progress = progress
+
     def _register_search_task(self, mode: str) -> None:
         """Register the calling task as the active task for one mode."""
         task = asyncio.current_task()
@@ -400,6 +441,7 @@ class AppController:
 
         # Load saved state
         await self._load_saved_state()
+        self._select_resume_surface()
 
         # Gather UMP consent then preload interstitial (Play policy)
         async def _consent_and_preload():
@@ -415,7 +457,7 @@ class AppController:
         # Check for remote updates / announcements in background
         self.page.run_task(self.check_for_updates)
 
-        # Keep the Kiri Router attached/embedded for the whole session.
+        # Keep the LM Router attached/embedded for the whole session.
         self.page.run_task(self._supervise_ai_router)
 
         # Mount the React-style component tree
@@ -1990,7 +2032,7 @@ class AppController:
         return await self.sherlock_service.database_stats()
 
     async def fetch_ai_models(self) -> list[str]:
-        """Refresh the model catalog from the Kiri Router.
+        """Refresh the model catalog from the LM Router.
 
         Every real model the router offers is kept (all tiers). The fastest
         high/medium model becomes the default only when no valid pick is
@@ -2033,7 +2075,7 @@ class AppController:
         return ids
 
     async def _supervise_ai_router(self) -> None:
-        """Keep the Kiri Router running for the whole app session.
+        """Keep the LM Router running for the whole app session.
 
         Colab/DDGS contract: attach to a router that is already up, otherwise
         embed the live engine; then poll `/health` on the foreground cadence

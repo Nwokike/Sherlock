@@ -1,4 +1,4 @@
-"""AI model catalog — the Kiri Router's own `/models` list, ranked by tier.
+"""AI model catalog — the LM Router's own `/models` list, ranked by tier.
 
 Nothing about a model is invented here: ids, tier (`rate_hint.tier`), latency
 and endpoint type come from the gateway's rows. Sherlock is router-only, so

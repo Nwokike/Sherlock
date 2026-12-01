@@ -48,7 +48,7 @@ def show_ai_analysis_dialog(
 ) -> None:
     """Open the analysis dialog and drive it to completion."""
     status = ft.Text(
-        "Contacting the Kiri Router…",
+        "Contacting the LM Router…",
         size=tokens.FONT_SM,
         color=ft.Colors.ON_SURFACE_VARIANT,
         text_align=ft.TextAlign.CENTER,
@@ -113,7 +113,7 @@ def show_ai_analysis_dialog(
     async def _run():
         attempts = 0
         ring.visible = True
-        status.value = "Contacting the Kiri Router…"
+        status.value = "Contacting the LM Router…"
         status.color = ft.Colors.ON_SURFACE_VARIANT
         dlg.actions = [
             ft.TextButton("Run in background", on_click=_background),

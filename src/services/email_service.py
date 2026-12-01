@@ -315,6 +315,7 @@ class EmailService:
         self._progress: EmailSearchProgress | None = None
         self._tasks: list[asyncio.Task] = []
         self._worker_loop: asyncio.AbstractEventLoop | None = None
+        self._run_id = 0
 
     @property
     def is_available(self) -> bool:
@@ -434,8 +435,10 @@ class EmailService:
             if not modules:
                 raise ValueError("No usable email platforms selected")
 
-        self._thread_cancel.clear()
-        self._tasks.clear()
+        self._run_id += 1
+        run_id = self._run_id
+        thread_cancel = threading.Event()
+        self._thread_cancel = thread_cancel
 
         return await asyncio.to_thread(
             self._scan_in_worker,
@@ -446,6 +449,8 @@ class EmailService:
             proxy,
             on_progress,
             retry_failed,
+            thread_cancel,
+            run_id,
         )
 
     def _scan_in_worker(
@@ -457,17 +462,23 @@ class EmailService:
         proxy: str,
         on_progress: Callable[[EmailSearchProgress], None],
         retry_failed: bool = False,
+        cancel_event: threading.Event | None = None,
+        run_id: int = 0,
     ) -> EmailSearchProgress:
         """Run the whole holehe-v2 scan on this worker thread's private loop."""
+        if cancel_event is None:
+            cancel_event = self._thread_cancel
         worker_loop = asyncio.new_event_loop()
         asyncio.set_event_loop(worker_loop)
-        self._worker_loop = worker_loop
+        if run_id == self._run_id:
+            self._worker_loop = worker_loop
 
         total = len(modules)
         progress = EmailSearchProgress(
             email=email, total_modules=total, is_running=True
         )
-        self._progress = progress
+        if run_id == self._run_id:
+            self._progress = progress
         try:
             on_progress(progress)
         except Exception:
@@ -487,7 +498,7 @@ class EmailService:
             """Run a single validator and bucket its Result."""
             nonlocal last_update_time
 
-            if self._thread_cancel.is_set():
+            if cancel_event.is_set():
                 return
 
             try:
@@ -531,20 +542,23 @@ class EmailService:
 
                 async def _bounded(name: str, fn: Callable):
                     async with sem:
-                        if self._thread_cancel.is_set():
+                        if cancel_event.is_set():
                             return
                         await _run_one(name, fn)
 
-                self._tasks = [
+                tasks = [
                     asyncio.create_task(_bounded(name, fn))
                     for name, fn in modules.items()
                 ]
-                await asyncio.gather(*self._tasks, return_exceptions=True)
-                self._tasks.clear()
+                if run_id == self._run_id:
+                    self._tasks = tasks
+                await asyncio.gather(*tasks, return_exceptions=True)
+                if run_id == self._run_id:
+                    self._tasks.clear()
 
                 # One retry of the checks that were blocked or unreachable.
                 # These are the rows a second pass can actually change.
-                if retry_failed and not self._thread_cancel.is_set():
+                if retry_failed and not cancel_event.is_set():
                     retry_names = {
                         row.name
                         for row in progress.rate_limited + progress.unavailable
@@ -573,7 +587,7 @@ class EmailService:
 
                         async def _retry_one(name: str) -> None:
                             async with retry_sem:
-                                if self._thread_cancel.is_set():
+                                if cancel_event.is_set():
                                     return
                                 await _run_one(name, modules[name])
 
@@ -584,7 +598,8 @@ class EmailService:
                         await asyncio.gather(
                             *retry_tasks, return_exceptions=True
                         )
-                        self._tasks.clear()
+                        if run_id == self._run_id:
+                            self._tasks.clear()
             finally:
                 restore_proxy()
             return progress
@@ -596,15 +611,18 @@ class EmailService:
             raise
         finally:
             progress.is_running = False
-            pending = [t for t in self._tasks if not t.done()]
+            if cancel_event.is_set():
+                progress.is_cancelled = True
+            pending = [t for t in asyncio.all_tasks(worker_loop) if not t.done()]
             for t in pending:
                 t.cancel()
             if pending:
                 worker_loop.run_until_complete(
                     asyncio.gather(*pending, return_exceptions=True)
                 )
-            self._tasks.clear()
-            self._worker_loop = None
+            if run_id == self._run_id:
+                self._tasks.clear()
+                self._worker_loop = None
             with contextlib.suppress(Exception):
                 asyncio.set_event_loop(None)
             worker_loop.close()
@@ -622,7 +640,12 @@ class EmailService:
         """
         self._thread_cancel.set()
         loop = self._worker_loop
-        tasks = list(self._tasks)
+        tasks = [
+            task
+            for task in list(self._tasks)
+            if not task.done()
+            and (loop is None or task.get_loop() is loop)
+        ]
         if loop is not None and loop.is_running():
 
             def _cancel_all():
@@ -634,6 +657,8 @@ class EmailService:
                 loop.call_soon_threadsafe(_cancel_all)
             except RuntimeError:
                 pass  # worker already tearing down
-        if self._progress:
+        if self._progress and (
+            self._progress.is_running or self._worker_loop is not None
+        ):
             self._progress.is_cancelled = True
             self._progress.is_running = False

@@ -570,6 +570,30 @@ def _collect_recursive_targets(
     return discovered
 
 
+async def _await_with_cancel(coro, cancel_event: threading.Event):
+    """Await a Maigret scan but cancel its native task when asked.
+
+    Checking the event only between targets left the engine sending requests
+    for the whole site list after the UI said "cancelled". Cancelling the
+    Maigret task tears down its aiohttp work instead of letting it drain.
+    """
+    task = asyncio.ensure_future(coro)
+    try:
+        while not task.done():
+            if cancel_event.is_set():
+                task.cancel()
+                break
+            await asyncio.sleep(0.2)
+        return await task
+    except asyncio.CancelledError:
+        # Outer worker-loop teardown must not leave the Maigret task running.
+        if not task.done():
+            task.cancel()
+        with contextlib.suppress(BaseException):
+            await task
+        raise
+
+
 def _run_maigret_worker_thread(
     targets: list[str],
     sites_to_scan: dict[str, Any],
@@ -655,28 +679,33 @@ def _run_maigret_worker_thread(
             containers[tgt] = output_container
 
             try:
-                await maigret_search(
-                    username=tgt,
-                    site_dict=sites_to_scan,
-                    logger=engine_log,
-                    query_notify=query_notify,
-                    proxy=proxy,
-                    timeout=timeout,
-                    max_connections=max_conns,
-                    no_progressbar=True,
-                    dns_resolver=dns_res,
-                    is_parsing_enabled=extract_info,
-                    is_enrich_enabled=deep_enrich,
-                    retries=retry_count,
-                    output_container=output_container,
-                    keywords=keywords,
-                    cookies=cookies_path,
-                    i2p_proxy=i2p_proxy,
-                    check_domains=check_domains,
-                    cloudflare_bypass=cloudflare_bypass,
+                await _await_with_cancel(
+                    maigret_search(
+                        username=tgt,
+                        site_dict=sites_to_scan,
+                        logger=engine_log,
+                        query_notify=query_notify,
+                        proxy=proxy,
+                        timeout=timeout,
+                        max_connections=max_conns,
+                        no_progressbar=True,
+                        dns_resolver=dns_res,
+                        is_parsing_enabled=extract_info,
+                        is_enrich_enabled=deep_enrich,
+                        retries=retry_count,
+                        output_container=output_container,
+                        keywords=keywords,
+                        cookies=cookies_path,
+                        i2p_proxy=i2p_proxy,
+                        check_domains=check_domains,
+                        cloudflare_bypass=cloudflare_bypass,
+                    ),
+                    cancel_event,
                 )
             except asyncio.CancelledError:
                 aggregate.is_cancelled = True
+                if cancel_event.is_set():
+                    break
                 raise
             except Exception as exc:
                 logger.exception("Maigret search encountered an error: %s", exc)
@@ -775,29 +804,34 @@ def _run_maigret_worker_thread(
                 container2: dict[str, Any] = {}
                 containers[new_id] = container2
                 try:
-                    await maigret_search(
-                        username=new_id,
-                        site_dict=sites2,
-                        logger=engine_log,
-                        query_notify=notify2,
-                        proxy=proxy,
-                        timeout=timeout,
-                        max_connections=max_conns,
-                        no_progressbar=True,
-                        dns_resolver=dns_res,
-                        is_parsing_enabled=extract_info,
-                        is_enrich_enabled=deep_enrich,
-                        retries=retry_count,
-                        output_container=container2,
-                        id_type=id_type,
-                        keywords=keywords,
-                        cookies=cookies_path,
-                        i2p_proxy=i2p_proxy,
-                        check_domains=check_domains,
-                        cloudflare_bypass=cloudflare_bypass,
+                    await _await_with_cancel(
+                        maigret_search(
+                            username=new_id,
+                            site_dict=sites2,
+                            logger=engine_log,
+                            query_notify=notify2,
+                            proxy=proxy,
+                            timeout=timeout,
+                            max_connections=max_conns,
+                            no_progressbar=True,
+                            dns_resolver=dns_res,
+                            is_parsing_enabled=extract_info,
+                            is_enrich_enabled=deep_enrich,
+                            retries=retry_count,
+                            output_container=container2,
+                            id_type=id_type,
+                            keywords=keywords,
+                            cookies=cookies_path,
+                            i2p_proxy=i2p_proxy,
+                            check_domains=check_domains,
+                            cloudflare_bypass=cloudflare_bypass,
+                        ),
+                        cancel_event,
                     )
                 except asyncio.CancelledError:
                     progress2.is_cancelled = True
+                    if cancel_event.is_set():
+                        break
                     raise
                 except Exception:
                     # A failing secondary must not kill the whole scan —
@@ -1103,7 +1137,11 @@ class SherlockService:
             raise RuntimeError("No sites selected or available for scanning")
 
         self._cancel_event.clear()
-        self._thread_cancel.clear()
+        # A fresh token per run. The previous scan keeps its own (set) token
+        # while its worker drains; clearing a shared event here could revive a
+        # cancelled scan and run two workers against one engine.
+        thread_cancel = threading.Event()
+        self._thread_cancel = thread_cancel
 
         proxy = getattr(state, "proxy_url", "") or None
         max_conns = getattr(state, "max_connections", 50)
@@ -1166,7 +1204,7 @@ class SherlockService:
             dns_res=dns_res,
             extract_info=extract_info,
             retry_count=retry_count,
-            cancel_event=self._thread_cancel,
+            cancel_event=thread_cancel,
             on_progress_cb=on_progress,
             db=self._db,
             recursive=recursive,
@@ -1187,7 +1225,7 @@ class SherlockService:
                     total_sites=total_sites,
                     is_cancelled=True,
                 )
-            elif self._thread_cancel.is_set() and state.target_results[tgt].is_running:
+            elif thread_cancel.is_set() and state.target_results[tgt].is_running:
                 state.target_results[tgt].is_running = False
                 state.target_results[tgt].is_cancelled = True
 

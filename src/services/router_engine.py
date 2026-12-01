@@ -1,4 +1,4 @@
-"""Kiri Router engine: download, validate, load, cache — Colab's exact port.
+"""LM Router engine: download, validate, load, cache — Colab's exact port.
 
 The engine is `run.py`, fetched LIVE from router.kiri.ng on every cold start and
 cached in the cache tier. A bundled snapshot would silently shadow upstream, so

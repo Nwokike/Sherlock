@@ -15,11 +15,21 @@ import logging
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import flet_ads as fta
 
 from services.ad_service import AdService
+
+
+@pytest.fixture(autouse=True)
+def _reset_interstitial_cooldown():
+    AdService._last_interstitial_at = None
+    yield
+    AdService._last_interstitial_at = None
+
 
 
 class _Platform:
@@ -129,6 +139,40 @@ def test_mobile_show_without_preload_queues_fresh_instance(caplog):
     assert ad_service._shown_interstitial is not None
     assert ad_service._shown_interstitial in ad_service.page.services
     assert any("fresh interstitial queued" in r.message for r in caplog.records)
+
+
+def test_mobile_interstitial_has_a_global_cooldown():
+    import time
+
+    ad_service = _mobile_service()
+    AdService._last_interstitial_at = time.monotonic()
+    assert _run(ad_service.show_interstitial()) is False
+
+
+def test_cooldown_survives_a_new_page_service():
+    import time
+
+    first = _mobile_service()
+    AdService._last_interstitial_at = time.monotonic()
+    assert _run(first.show_interstitial()) is False
+    # Activity recreation constructs a new AdService; the window is global.
+    second = _mobile_service()
+    assert _run(second.show_interstitial()) is False
+
+
+def test_show_interstitial_after_close_does_not_build_an_ad():
+    ad_service = _mobile_service()
+    _run(ad_service.close())
+    assert _run(ad_service.show_interstitial()) is False
+    assert ad_service._shown_interstitial is None
+
+
+def test_show_interstitial_respects_the_consent_gate(caplog):
+    ad_service = _mobile_service()
+    ad_service._can_request_ads = False
+    with caplog.at_level(logging.DEBUG):
+        assert _run(ad_service.show_interstitial()) is False
+    assert any("consent gate closed" in r.message for r in caplog.records)
 
 
 def test_handle_close_releases_shown_ad_keep_alive():

@@ -10,7 +10,7 @@ import logging
 import flet as ft
 from flet import Control
 
-from components.active_scan_banner import ActiveScanBanner
+from components.active_scan_banner import ActiveScans
 from core.theme import AppColors
 from state.app_state import AppStateCtx
 from state.controller_ctx import ControllerMethodsCtx
@@ -225,6 +225,7 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                 progress = app_state.search_progress
                 if not progress:
                     return
+                await controller.show_interstitial()
                 is_email = getattr(progress, "email", None) is not None
                 username = (
                     app_state.email_results_address or "unknown"
@@ -568,6 +569,8 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
             page = context.page
             if not page:
                 return
+
+            await controller.show_interstitial()
 
             from services.graph_service import (
                 build_identity_graph,
@@ -1361,65 +1364,7 @@ def AppShell() -> Control:
     elif active_view == "sites":
         screen = SitesScreen()
     else:
-        active_banner = None
-        if state.is_searching:
-            from core.constants import MODE_EMAIL, MODE_USERNAME
-
-            # Show the running scan for the mode being viewed; if that mode
-            # is idle, show the other live mode (username + email can run
-            # together on independent engines).
-            if state.search_mode == MODE_EMAIL and state.email_searching:
-                prog = state.email_progress
-                active_scan_mode = MODE_EMAIL
-            elif state.search_mode == MODE_USERNAME and state.username_searching:
-                prog = state.username_progress
-                active_scan_mode = MODE_USERNAME
-            elif state.email_searching:
-                prog = state.email_progress
-                active_scan_mode = MODE_EMAIL
-            elif state.username_searching:
-                prog = state.username_progress
-                active_scan_mode = MODE_USERNAME
-            else:
-                prog = None
-                active_scan_mode = state.search_mode
-
-        if state.is_searching and prog is not None:
-            checked = getattr(prog, "checked_sites", 0) or getattr(
-                prog, "checked_modules", 0
-            )
-            total = getattr(prog, "total_sites", 0) or getattr(prog, "total_modules", 0)
-
-            def _view_active_scan(mode=active_scan_mode):
-                state.search_mode = mode
-                state.search_progress = (
-                    state.email_progress
-                    if mode == MODE_EMAIL
-                    else state.username_progress
-                )
-                controller.show_results()
-
-            # Phase-aware banner (owner report): during the recursive tail
-            # the ACTIVE target differs from the query that started the
-            # scan; when counts are full but the engine hasn't returned
-            # (final drains/follow-ups), say so honestly.
-            if active_scan_mode == MODE_EMAIL:
-                banner_target = state.email_current
-            else:
-                banner_target = state.current_username
-                prog_user = getattr(prog, "username", None)
-                if prog_user and prog_user != state.current_username:
-                    banner_target = f"{prog_user} · follow-up"
-            finishing = bool(total and checked >= total)
-
-            active_banner = ActiveScanBanner(
-                target_query=banner_target,
-                search_mode=active_scan_mode,
-                checked=checked,
-                total=total,
-                finishing=finishing,
-                on_tap=_view_active_scan,
-            )
+        active_banner = ActiveScans() if state.is_searching else None
 
         if active_tab == 0:
             tab_body = HomeScreen(banner=active_banner)

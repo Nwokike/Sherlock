@@ -79,6 +79,7 @@ def HistoryScreen(banner: Control | None = None) -> Control:
 
             async def _clear():
                 try:
+                    await controller.show_interstitial()
                     from services.storage_service import get_storage
 
                     storage = get_storage(page)

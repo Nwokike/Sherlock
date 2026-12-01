@@ -867,6 +867,10 @@ class SherlockService:
         self._sites_dict: dict[str, Any] = {}
         self._total_sites: int = 0
         self._last_config: tuple | None = None
+        # Several startup widgets can request the database at once (home
+        # targets, sites screen, settings). Serialize the expensive load and
+        # re-check after waiting so they share one parse instead of racing.
+        self._load_lock = asyncio.Lock()
 
     @property
     def is_available(self) -> bool:
@@ -874,6 +878,31 @@ class SherlockService:
 
     async def load_sites(self, force: bool = False) -> int:
         """Load site database. Returns total number of sites available."""
+        if not _MAIGRET_AVAILABLE:
+            return 0
+
+        from core.state import state
+
+        config = (
+            state.custom_manifest.strip() if state.custom_manifest else "",
+            state.use_local_db,
+            state.ignore_exclusions,
+            state.nsfw_enabled,
+            state.scan_depth,
+            tuple(state.unhealthy_sites or ()),
+        )
+        if not force and self._sites_dict and self._last_config == config:
+            return self._total_sites
+
+        async with self._load_lock:
+            # A concurrent caller may have finished this exact config while
+            # this task waited for the lock.
+            if not force and self._sites_dict and self._last_config == config:
+                return self._total_sites
+            return await self._load_sites_unlocked(force)
+
+    async def _load_sites_unlocked(self, force: bool = False) -> int:
+        """Actual database load; callers hold `_load_lock`."""
         if not _MAIGRET_AVAILABLE:
             return 0
 

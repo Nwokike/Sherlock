@@ -209,7 +209,7 @@ class TestUpdateDialog:
         texts = [node.value or "" for node in walk_texts(page.dialog)]
         assert "What's New:" in texts
         # Each bundled note is its own line, not a collapsed paragraph.
-        assert any("10,000+ platforms" in text for text in texts)
+        assert any("11,000+ platforms" in text for text in texts)
         assert all("\n" not in text for text in texts if text)
 
     def test_show_announcement_dialog_smoke(self):

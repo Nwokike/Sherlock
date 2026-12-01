@@ -166,6 +166,12 @@ class JobRegistry:
                 progress.is_running = False
             if hasattr(progress, "is_cancelled"):
                 progress.is_cancelled = True
+        try:
+            from services.ui_binding import binding
+
+            binding.notify()
+        except Exception:
+            pass
         return True
 
     def task_for(self, mode: str) -> asyncio.Task | None:

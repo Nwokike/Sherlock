@@ -8,8 +8,10 @@ import flet as ft
 from flet import Control
 
 from core import tokens
-from core.constants import MODE_EMAIL
+from core.constants import MODE_EMAIL, MODE_USERNAME
 from core.theme import AppColors
+from state.app_state import AppStateCtx
+from state.controller_ctx import ControllerMethodsCtx
 
 
 def ActiveScanBanner(
@@ -107,3 +109,65 @@ def ActiveScanBanner(
         ink=True,
         on_click=lambda e: on_tap() if on_tap else None,
     )
+
+
+@ft.component
+def ActiveScans() -> Control:
+    """Stacked banners for every live mode; each updates independently.
+
+    This component subscribes to `progress_version` itself, so the banner
+    keeps moving even when the parent AppShell deliberately does not re-render
+    on every scan tick.
+    """
+    state = ft.use_context(AppStateCtx)
+    controller = ft.use_context(ControllerMethodsCtx)
+    _ = state.progress_version
+
+    rows: list[Control] = []
+    specs = (
+        (
+            MODE_USERNAME,
+            state.username_searching,
+            state.username_progress,
+            state.current_username,
+            lambda: state.current_username,
+        ),
+        (
+            MODE_EMAIL,
+            state.email_searching,
+            state.email_progress,
+            state.email_current,
+            lambda: getattr(state.email_progress, "email", ""),
+        ),
+    )
+    for mode, running, progress, target, target_of in specs:
+        if not running or progress is None:
+            continue
+        checked = getattr(progress, "checked_sites", 0) or getattr(
+            progress, "checked_modules", 0
+        )
+        total = getattr(progress, "total_sites", 0) or getattr(
+            progress, "total_modules", 0
+        )
+
+        def _view(mode=mode):
+            state.search_mode = mode
+            state.search_progress = (
+                state.email_progress if mode == MODE_EMAIL else state.username_progress
+            )
+            controller.show_results()
+
+        rows.append(
+            ActiveScanBanner(
+                target_query=target_of() or target,
+                search_mode=mode,
+                checked=checked,
+                total=total,
+                finishing=bool(total and checked >= total),
+                on_tap=_view,
+            )
+        )
+
+    if not rows:
+        return ft.Container(width=0, height=0)
+    return ft.Column(controls=rows, spacing=0, tight=True)

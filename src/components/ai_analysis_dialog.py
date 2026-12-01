@@ -137,6 +137,16 @@ def show_ai_analysis_dialog(
                 pass
 
         try:
+            from services.notification_service import center
+
+            if center.service is not None and not await center.ensure_permission():
+                show_snack(
+                    page,
+                    "Notifications are off — enable them to monitor AI "
+                    "analysis outside the app.",
+                    bgcolor=AppColors.WARNING,
+                    duration=8000,
+                )
             started = ai_job.start(
                 markdown=markdown,
                 candidates=candidates,

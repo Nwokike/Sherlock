@@ -2,6 +2,7 @@
 
 from flet.components.component import Component, Renderer
 
+from components.active_scan_banner import ActiveScans
 from core.constants import MODE_EMAIL, MODE_USERNAME
 from core.state import state
 from screens.history_screen import HistoryScreen
@@ -15,6 +16,7 @@ from screens.onboarding_screen import _SLIDES, OnboardingScreen
 from screens.results_screen import ResultsScreen
 from screens.settings_screen import SettingsScreen
 from screens.sites_screen import SitesScreen
+from services.email_service import EmailSearchProgress
 from services.sherlock_service import SearchProgress, SiteResult
 from state.app_state import AppStateCtx
 from state.controller_ctx import ControllerMethods, ControllerMethodsCtx
@@ -113,6 +115,24 @@ def test_home_screen_features_copy_and_quick_chips():
 
 
 # ── 3. ResultsScreen Tests ─────────────────────────────────────────────
+
+
+def test_active_scans_stacks_both_live_modes():
+    state.username_searching = True
+    state.email_searching = True
+    state.is_searching = True
+    state.current_username = "alice"
+    state.email_current = "a@b.co"
+    state.username_progress = SearchProgress(
+        username="alice", total_sites=100, checked_sites=5, is_running=True
+    )
+    state.email_progress = EmailSearchProgress(
+        email="a@b.co", total_modules=181, checked_modules=10, is_running=True
+    )
+    nodes = _mount_screen(lambda: ActiveScans())
+    texts = _extract_texts(nodes)
+    assert any("alice" in text for text in texts)
+    assert any("a@b.co" in text for text in texts)
 
 
 def test_results_screen_stable_stat_cards():

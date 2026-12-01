@@ -1,5 +1,6 @@
 """Shared fixtures for component tests."""
 
+import asyncio
 from collections import deque
 from typing import Any
 
@@ -113,8 +114,14 @@ def _reset_search_flags():
 
     notification_service.center._service = None
     notification_service.center._epoch = 0
-    notification_service._permission_requested = False
+    notification_service.center._destroyed = False
+    notification_service.center._last_emit.clear()
+    notification_service.center._activity_task = None
+    notification_service.center._sync_lock = asyncio.Lock()
     notification_service._cpu_warned = False
+    from services.ui_binding import binding
+
+    binding.detach()
     yield
     state.is_searching = False
     state.username_searching = False
@@ -132,8 +139,12 @@ def _reset_search_flags():
     state.filter_reset_version = 0
     notification_service.center._service = None
     notification_service.center._epoch = 0
-    notification_service._permission_requested = False
+    notification_service.center._destroyed = False
+    notification_service.center._last_emit.clear()
+    notification_service.center._activity_task = None
+    notification_service.center._sync_lock = asyncio.Lock()
     notification_service._cpu_warned = False
+    binding.detach()
 
 
 @pytest.fixture(autouse=True)

@@ -54,6 +54,11 @@ async def _noop_models() -> list[str]:
     return []
 
 
+async def _noop_bool() -> bool:
+    """No-op show_interstitial() default."""
+    return False
+
+
 @dataclass
 class ControllerMethods:
     """Subset of AppController methods exposed to the component tree.
@@ -90,6 +95,7 @@ class ControllerMethods:
     update_database: Callable[[], Awaitable[dict]] = _noop_health
     database_stats: Callable[[], Awaitable[str]] = _noop_text
     fetch_ai_models: Callable[[], Awaitable[list[str]]] = _noop_models
+    show_interstitial: Callable[[], Awaitable[bool]] = _noop_bool
     # System/back-button handler injected by AppShell (owns view+tab state).
     handle_system_back: Callable[[], None] = _noop_sync
 

@@ -7,6 +7,7 @@ from components.active_scan_banner import ActiveScanBanner
 from core.constants import MODE_EMAIL, MODE_USERNAME
 from core.state import state
 from main import AppController
+from services.email_service import EmailSearchProgress
 from services.sherlock_service import SearchProgress
 
 
@@ -131,6 +132,71 @@ def test_open_cached_result_non_existent(fake_page):
     controller = AppController(fake_page)
     state.results_cache.clear()
     assert controller.open_cached_result("non_existent_user", MODE_USERNAME) is False
+
+
+def test_cached_email_does_not_kill_a_live_username_scan(fake_page):
+    controller = AppController(fake_page)
+    controller._controller_methods = MagicMock()
+    controller._controller_methods.show_results = lambda: None
+
+    state.results_cache.clear()
+    state.set_cached_result(
+        MODE_EMAIL,
+        "bob@example.com",
+        {
+            "query": "bob@example.com",
+            "mode": MODE_EMAIL,
+            "total": 181,
+            "checked": 181,
+            "email_results": [{"name": "adobe", "exists": True}],
+        },
+    )
+    state.username_searching = True
+    state.is_searching = True
+    state.current_username = "alice"
+    live = SearchProgress(username="alice", total_sites=100, is_running=True)
+    state.username_progress = live
+
+    assert controller.open_cached_result("bob@example.com", MODE_EMAIL) is True
+    assert state.email_results[0]["name"] == "adobe"
+    # The independent username engine keeps running and keeps its own target.
+    assert state.username_searching is True
+    assert state.is_searching is True
+    assert state.current_username == "alice"
+    assert state.username_progress is live
+
+
+def test_cached_username_does_not_kill_a_live_email_scan(fake_page):
+    controller = AppController(fake_page)
+    controller._controller_methods = MagicMock()
+    controller._controller_methods.show_results = lambda: None
+
+    state.results_cache.clear()
+    state.set_cached_result(
+        MODE_USERNAME,
+        "alice",
+        {
+            "query": "alice",
+            "mode": MODE_USERNAME,
+            "total": 100,
+            "checked": 100,
+            "found": [],
+            "not_found": [],
+            "errors": [],
+        },
+    )
+    state.email_searching = True
+    state.is_searching = True
+    state.email_current = "a@b.co"
+    live = EmailSearchProgress(
+        email="a@b.co", total_modules=181, checked_modules=10, is_running=True
+    )
+    state.email_progress = live
+
+    assert controller.open_cached_result("alice", MODE_USERNAME) is True
+    assert state.email_searching is True
+    assert state.is_searching is True
+    assert state.email_progress is live
 
 
 def test_smart_reattach_to_ongoing_search(fake_page):

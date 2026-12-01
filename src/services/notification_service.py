@@ -27,6 +27,9 @@ FAILED_ID = 15
 # One result slot per job kind, so two completions do not overwrite each other.
 DONE_IDS = {"username": DONE_ID, "email": 3, "ai": 4}
 FAILED_IDS = {"username": 12, "email": 13, "ai": 14}
+# Separate progress notifications so two concurrent scans stack instead of
+# overwriting one FGS notification.
+PROGRESS_IDS = {"username": 101, "email": 102, "ai": 103}
 CHANNEL_ID = "sherlock_jobs"
 CHANNEL_NAME = "Background scans"
 ICON = "ic_stat_sherlock"
@@ -40,7 +43,6 @@ except ImportError:  # desktop/test installs without the plugin
 # Partial CPU wake lock, process-global: it must outlive the page that started
 # the scan and be released by the job that ends it (process death releases it).
 _cpu_lock = None
-_permission_requested = False
 _cpu_warned = False
 
 
@@ -52,8 +54,9 @@ def _android_activity():
         return None
     for cls_name in (
         os.getenv("MAIN_ACTIVITY_HOST_CLASS_NAME"),
-        "ng.kiri.sherlock.MainActivity",
+        "com.flet.serious_python_android.PythonActivity",
         "com.flet.serious_python_android.MainActivity",
+        "ng.kiri.sherlock.MainActivity",
         "net.flet.MainActivity",
         "com.flet.flet_android.MainActivity",
         "org.kivy.android.PythonActivity",
@@ -72,6 +75,22 @@ def _android_activity():
     return None
 
 
+def _android_app():
+    """Application context, usable after the activity is detached."""
+    activity = _android_activity()
+    if activity is not None:
+        try:
+            return activity.getApplicationContext()
+        except Exception:
+            pass
+    try:
+        from jnius import autoclass
+
+        return autoclass("android.app.ActivityThread").currentApplication()
+    except Exception:
+        return None
+
+
 def _on_android() -> bool:
     try:
         from flet import context
@@ -88,18 +107,18 @@ def _acquire_cpu_lock() -> None:
     global _cpu_lock, _cpu_warned
     if _cpu_lock is not None:
         return
-    activity = _android_activity()
-    if activity is None:
+    app = _android_app()
+    if app is None:
         if _on_android() and not _cpu_warned:
             _cpu_warned = True
             logger.warning(
-                "Partial CPU wake lock unavailable: no Android activity handle"
+                "Partial CPU wake lock unavailable: no Android application context"
             )
         return
     try:
         from jnius import autoclass
 
-        power = activity.getSystemService("power")
+        power = app.getSystemService("power")
         manager = autoclass("android.os.PowerManager")
         lock = power.newWakeLock(
             manager.PARTIAL_WAKE_LOCK, "sherlock:scan"
@@ -128,8 +147,8 @@ def _release_cpu_lock() -> None:
 
 def _native_stop_foreground() -> bool:
     """Best-effort native stop when no Flet page can issue the plugin call."""
-    activity = _android_activity()
-    if activity is None:
+    context = _android_app()
+    if context is None:
         return False
     try:
         from jnius import autoclass
@@ -137,9 +156,9 @@ def _native_stop_foreground() -> bool:
         service_cls = autoclass(
             "com.dexterous.flutterlocalnotifications.ForegroundService"
         )
-        intent = autoclass("android.content.Intent")(activity, service_cls)
-        activity.stopService(intent)
-        manager = activity.getSystemService("notification")
+        intent = autoclass("android.content.Intent")(context, service_cls)
+        context.stopService(intent)
+        manager = context.getSystemService("notification")
         manager.cancel(FGS_ID)
         logger.info("FGS stopped natively (no live page)")
         return True
@@ -221,19 +240,18 @@ class NotificationService:
             return False
 
     async def request_permission(self) -> bool:
-        global _permission_requested
         if self.notifications is None:
             return False
         from core.state import state
 
-        if _permission_requested:
-            return bool(state.notifications_enabled)
-        _permission_requested = True
+        if await self.notifications_enabled():
+            state.notifications_enabled = True
+            self._permission_checked = True
+            return True
         try:
             granted = bool(await self.notifications.request_permissions())
         except Exception as exc:
             logger.debug("notification permission request failed: %s", exc)
-            _permission_requested = False
             return False
         self._permission_checked = True
         state.notifications_enabled = granted
@@ -291,10 +309,13 @@ class NotificationService:
         value = max(0, min(int(checked), int(total)))
         return ftn.AndroidProgress(value=value, max=int(total))
 
-    async def update(self, body: str, checked: int, total: int, mode: str, target: str) -> None:
+    async def update(
+        self, body: str, checked: int, total: int, mode: str, target: str
+    ) -> None:
+        """Update the foreground-service notification itself."""
         if self.notifications is None or not self._is_android():
             return
-        signature = (body, checked, total)
+        signature = (mode, target, body, checked, total)
         if self._fgs_running is True and signature == self._signature:
             return
         generation = self._generation
@@ -333,9 +354,101 @@ class NotificationService:
             self._signature = None
             logger.warning("FGS update failed: %s", exc)
 
+    async def show_progress(
+        self, mode: str, target: str, body: str, checked: int, total: int
+    ) -> None:
+        """Separate progress notification per mode, so two scans stack."""
+        if self.notifications is None or not self._is_android():
+            return
+        assert ftn is not None
+        actions = (
+            []
+            if mode == "ai"
+            else [ftn.NotificationAction(id="cancel", title="Cancel")]
+        )
+        try:
+            await asyncio.wait_for(
+                self.notifications.show(
+                    PROGRESS_IDS[mode],
+                    title=APP_NAME,
+                    body=body,
+                    payload=intent_for(mode, target),
+                    actions=actions or None,
+                    options=ftn.NotificationOptions(
+                        android=ftn.AndroidOptions(
+                            channel=ftn.NotificationChannel(
+                                id=CHANNEL_ID,
+                                name=CHANNEL_NAME,
+                                importance=ftn.AndroidImportance.LOW,
+                                play_sound=False,
+                                enable_vibration=False,
+                            ),
+                            progress=self._progress(checked, total),
+                            ongoing=True,
+                            only_alert_once=True,
+                            auto_cancel=False,
+                        )
+                    ),
+                ),
+                5.0,
+            )
+        except Exception as exc:
+            logger.debug("progress notification failed: %s", exc)
+
+    async def cancel_progress(self, mode: str) -> None:
+        if self.notifications is None or not self._is_android():
+            return
+        try:
+            await asyncio.wait_for(
+                self.notifications.cancel(PROGRESS_IDS[mode]), 5.0
+            )
+        except Exception as exc:
+            logger.debug("progress notification cancel failed: %s", exc)
+
+    async def show_summary(
+        self, count: int, mode: str | None = None, target: str = ""
+    ) -> None:
+        """One FGS notification summarising concurrent work."""
+        if self.notifications is None or not self._is_android():
+            return
+        assert ftn is not None
+        body = (
+            f"{count} scans running · open to view progress"
+            if count > 1
+            else "Scanning · open to view progress"
+        )
+        payload = intent_for(mode, target) if mode and target else "sherlock://status"
+        actions = None
+        if count > 1:
+            actions = [
+                ftn.NotificationAction(id="cancel_all", title="Cancel all")
+            ]
+        elif mode in ("username", "email"):
+            actions = [ftn.NotificationAction(id="cancel", title="Cancel")]
+        try:
+            await asyncio.wait_for(
+                self.notifications.start_foreground_service(
+                    id=FGS_ID,
+                    title=APP_NAME,
+                    body=body,
+                    payload=payload,
+                    actions=actions,
+                    start_type=ftn.AndroidServiceStartType.STICKY,
+                    service_types=[ftn.AndroidForegroundServiceType.DATA_SYNC],
+                    options=self._options(),
+                ),
+                5.0,
+            )
+            self._fgs_running = True
+            self._signature = None
+        except Exception as exc:
+            logger.debug("summary notification failed: %s", exc)
+
     async def stop(self) -> None:
         self._generation += 1
         await self.set_wakelock(False)
+        for mode in PROGRESS_IDS:
+            await self.cancel_progress(mode)
         if self.notifications is None or not self._is_android():
             return
         if self._fgs_running is False:
@@ -347,6 +460,12 @@ class NotificationService:
             logger.info("FGS stopped")
         except Exception as exc:
             logger.debug("FGS stop failed: %s", exc)
+            # A destroyed activity leaves the plugin without a live session.
+            # Stop the same service natively so a finished job cannot leave a
+            # foreground notification behind.
+            if self._is_android() and _native_stop_foreground():
+                self._fgs_running = False
+                self._signature = None
 
     async def notify_done(
         self, *, ok: bool, title: str, body: str, mode: str, target: str
@@ -419,9 +538,18 @@ class NotificationCenter:
     def __init__(self) -> None:
         self._service: NotificationService | None = None
         self._visible = True
-        self._last_emit = 0.0
+        # One timestamp per mode: a shared throttle lets a busy username scan
+        # starve the concurrent email scan's notification indefinitely.
+        self._last_emit: dict[str, float] = {}
         # Invalidates in-flight update tasks when a job finishes/cancels.
         self._epoch = 0
+        # No page can issue bridge calls after the activity is destroyed;
+        # ignore stale sync requests until a new page binds.
+        self._destroyed = False
+        self._activity_task: asyncio.Task | None = None
+        # Serializes a progress sync against the static-summary handoff, so a
+        # sync already in flight cannot repost numeric progress after it.
+        self._sync_lock = asyncio.Lock()
 
     @property
     def service(self) -> NotificationService | None:
@@ -430,6 +558,8 @@ class NotificationCenter:
     def bind(self, service: NotificationService) -> None:
         self._epoch += 1
         self._service = service
+        self._destroyed = False
+        self._last_emit.clear()
         try:
             service.page.run_task(self._after_bind)
         except Exception as exc:
@@ -444,29 +574,59 @@ class NotificationCenter:
             _release_cpu_lock()
             return
         _acquire_cpu_lock()
-        await self.set_visible(True)
-        job = max(active, key=lambda item: item.started)
-        progress = (
-            _state_progress("email" if job.mode == "email" else "username")
-        )
-        checked = getattr(progress, "checked_modules", 0) or getattr(
-            progress, "checked_sites", 0
-        )
-        total = getattr(progress, "total_modules", 0) or getattr(
-            progress, "total_sites", 0
-        )
-        found = len(getattr(progress, "found", []) or [])
-        await self._service.update(
-            _job_body(job.mode, job.target, checked, total, found),
-            checked,
-            total,
-            job.mode,
-            job.target,
-        )
+        await self._sync_notifications()
 
     def detach(self, service: NotificationService) -> None:
         if self._service is service:
             self._service = None
+
+    def activity_destroyed(
+        self, service: NotificationService | None = None
+    ) -> None:
+        """Replace live per-scan notifications with a static summary.
+
+        Called while the page may still be able to issue one last bridge call.
+        Once the activity is gone the plugin cannot update anything, so a
+        frozen numeric progress would be a lie.
+
+        `service` identifies the caller's page. Android can deliver the old
+        page's close/detach after a new page has already bound; without this
+        guard the old page would cancel the *new* page's progress and post a
+        summary through its own service.
+        """
+        if service is not None and service is not self._service:
+            return
+        service = self._service
+        if service is None:
+            return
+
+        # Invalidate every queued/in-flight progress sync before the summary
+        # lands, or a late numeric update can overwrite the static text.
+        self._epoch += 1
+        epoch = self._epoch
+        self._destroyed = True
+
+        async def _run():
+            async with self._sync_lock:
+                active = registry.active()
+                for mode in PROGRESS_IDS:
+                    await service.cancel_progress(mode)
+                if epoch != self._epoch:
+                    return
+                if active:
+                    await service.show_summary(
+                        len(active), active[0].mode, active[0].target
+                    )
+                else:
+                    await service.stop()
+                await service.set_wakelock(False)
+
+        try:
+            if self._activity_task is not None and not self._activity_task.done():
+                self._activity_task.cancel()
+            self._activity_task = asyncio.create_task(_run())
+        except Exception as exc:
+            logger.debug("activity-destroyed notification sync failed: %s", exc)
 
     async def set_visible(self, visible: bool) -> None:
         self._visible = visible
@@ -474,11 +634,20 @@ class NotificationCenter:
             return
         await self._service.set_wakelock(visible and registry.active_count() > 0)
 
+    async def ensure_permission(self) -> bool:
+        """Ask before every action that starts background work."""
+        service = self._service
+        if service is None:
+            return False
+        return await service.request_permission()
+
     def job_started(self, mode: str, target: str) -> None:
         # Invalidate any still-pending publishes from the previous job.
         self._epoch += 1
+        self._destroyed = False
+        self._last_emit.pop(mode, None)
         _acquire_cpu_lock()
-        self._emit(mode, target)
+        self._schedule_sync()
 
     def job_progress(
         self, mode: str, target: str, checked: int, total: int, found: int
@@ -488,42 +657,68 @@ class NotificationCenter:
         if total <= 0:
             return
         now = time.monotonic()
-        if now - self._last_emit < 1.0:
+        if now - self._last_emit.get(mode, 0.0) < 1.0:
             return
-        self._last_emit = now
-        self._emit(mode, target)
+        self._last_emit[mode] = now
+        self._schedule_sync()
 
-    def _emit(self, mode: str, target: str) -> None:
-        service = self._service
-        if service is None or registry.get(mode) is None:
+    def _schedule_sync(self) -> None:
+        if self._service is None or self._destroyed:
             return
-        progress = _state_progress(mode)
-        checked = getattr(progress, "checked_modules", 0) or getattr(
-            progress, "checked_sites", 0
-        )
-        total = getattr(progress, "total_modules", 0) or getattr(
-            progress, "total_sites", 0
-        )
-        found = len(getattr(progress, "found", []) or [])
-        body = _job_body(mode, target, checked, total, found)
         epoch = self._epoch
 
-        async def _publish():
+        async def _run():
             if epoch != self._epoch:
                 return
-            await service.set_wakelock(
-                self._visible and registry.active_count() > 0
-            )
-            if epoch != self._epoch:
-                if registry.active_count() == 0:
-                    await service.set_wakelock(False)
-                return
-            await service.update(body, checked, total, mode, target)
+            await self._sync_notifications()
 
         try:
-            asyncio.create_task(_publish())
+            asyncio.create_task(_run())
         except Exception as exc:
-            logger.debug("notification update dispatch failed: %s", exc)
+            logger.debug("notification sync dispatch failed: %s", exc)
+
+    async def _sync_notifications(self) -> None:
+        async with self._sync_lock:
+            await self._sync_notifications_locked()
+
+    async def _sync_notifications_locked(self) -> None:
+        service = self._service
+        if service is None or self._destroyed:
+            return
+        active = registry.active()
+        if not active:
+            await service.stop()
+            return
+        await service.set_wakelock(self._visible and registry.active_count() > 0)
+        if len(active) == 1:
+            for other in PROGRESS_IDS:
+                if other != active[0].mode:
+                    await service.cancel_progress(other)
+            job = active[0]
+            progress = _state_progress(job.mode)
+            checked, total, found = _counts(progress)
+            await service.update(
+                _job_body(job.mode, job.target, checked, total, found),
+                checked,
+                total,
+                job.mode,
+                job.target,
+            )
+            return
+
+        await service.show_summary(
+            len(active), active[0].mode, active[0].target
+        )
+        for job in active:
+            progress = _state_progress(job.mode)
+            checked, total, found = _counts(progress)
+            await service.show_progress(
+                job.mode,
+                job.target,
+                _job_body(job.mode, job.target, checked, total, found),
+                checked,
+                total,
+            )
 
     async def finish(
         self,
@@ -549,21 +744,19 @@ class NotificationCenter:
             return
         remaining = [job for job in registry.active() if job.mode != mode]
         if remaining:
-            job = max(remaining, key=lambda item: item.started)
-            self._emit(job.mode, job.target)
+            await self._sync_notifications()
             if notify:
                 await service.notify_done(
                     ok=ok, title=title, body=body, mode=mode, target=target
                 )
             return
-        await service.stop()
+        async with self._sync_lock:
+            await service.stop()
         if self._epoch != stop_epoch:
             # A new job started while the stop was in flight; its FGS must
             # be re-issued instead of being left stopped.
-            active = registry.active()
-            if active:
-                job = max(active, key=lambda item: item.started)
-                self._emit(job.mode, job.target)
+            if registry.active():
+                await self._sync_notifications()
             return
         _release_cpu_lock()
         if notify:
@@ -584,15 +777,13 @@ class NotificationCenter:
             return
         remaining = [job for job in registry.active() if job.mode != mode]
         if remaining:
-            job = max(remaining, key=lambda item: item.started)
-            self._emit(job.mode, job.target)
+            await self._sync_notifications()
             return
-        await service.stop()
+        async with self._sync_lock:
+            await service.stop()
         if self._epoch != stop_epoch:
-            active = registry.active()
-            if active:
-                job = max(active, key=lambda item: item.started)
-                self._emit(job.mode, job.target)
+            if registry.active():
+                await self._sync_notifications()
             return
         _release_cpu_lock()
 
@@ -600,6 +791,14 @@ class NotificationCenter:
         parsed = parse_intent(payload)
         if parsed is None:
             return
+        # The tap may be delivered by a service bound to a page Android has
+        # already replaced. Apply the intent under the CURRENT page so its
+        # effect/update is scheduled on the live session.
+        from services.ui_binding import binding
+
+        binding.apply(lambda: self._apply_tap(parsed))
+
+    def _apply_tap(self, parsed: tuple[str, str]) -> None:
         mode, target = parsed
         from core.state import state
 
@@ -630,6 +829,17 @@ class NotificationCenter:
             state.search_progress = state.email_progress
 
     def on_action(self, action_id: str, payload: str | None) -> None:
+        if action_id == "cancel_all":
+            for mode in ("username", "email", "ai"):
+                registry.cancel(mode)
+            try:
+                asyncio.create_task(self.cancelled("username"))
+                asyncio.create_task(self.cancelled("email"))
+                asyncio.create_task(self.cancelled("ai"))
+                asyncio.create_task(_clear_job_descriptor())
+            except Exception:
+                pass
+            return
         if action_id != "cancel":
             return
         parsed = parse_intent(payload)
@@ -663,6 +873,17 @@ def _state_progress(mode: str):
     if mode == "ai":
         return None
     return state.email_progress if mode == "email" else state.username_progress
+
+
+def _counts(progress) -> tuple[int, int, int]:
+    checked = getattr(progress, "checked_modules", 0) or getattr(
+        progress, "checked_sites", 0
+    )
+    total = getattr(progress, "total_modules", 0) or getattr(
+        progress, "total_sites", 0
+    )
+    found = len(getattr(progress, "found", []) or [])
+    return checked, total, found
 
 
 center = NotificationCenter()

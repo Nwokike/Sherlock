@@ -4,7 +4,7 @@ current APP_VERSION in sync when bumping (guarded by tests)."""
 
 CHANGELOG: dict[str, str] = {
     "2.3.0": (
-        "• 10,000+ platforms: Maigret 0.6.7 nearly doubles the live database past 10,000 sites\n"
+        "• 11,000+ platforms: Maigret 0.6.7's live database; the exact count is shown in the app and grows with database updates\n"
         "• Every returned field is now shown — dossiers, cards, PDF/HTML/Markdown and graphs render the complete record\n"
         "• socid-extractor 0.1.2: 272 schemes, URL-aware extraction, fixed Gravatar hashes\n"
         "• Flet 1.1.4: real installed version/build, pull-to-refresh, themed inputs, responsive settings, smoother 10k-row lists\n"
@@ -16,8 +16,12 @@ CHANGELOG: dict[str, str] = {
         "• The AI model list shows only models the router reports active; the export still tries the whole chat catalog before saying none answered\n"
         "• Run AI Analysis in the background and it reopens with the finished report; also one tap from the results toolbar\n"
         "• Username and email scans can run together; a second scan of the same type is blocked instead of silently cancelling the first\n"
-        "• 11,000-site scans can take several minutes: keep them running in the background with a live Android notification, progress, and Cancel\n"
+        "• Full-database scans (11,000+ live sites) can take several minutes: keep them running in the background with a live Android notification, progress, and Cancel\n"
         "• A completion alert opens the same Results when you tap it; the screen wake lock releases when you leave, while a partial CPU lock keeps the scan running\n"
+        "• Two live scans show stacked progress notifications; after Android destroys the activity the notification becomes a static “N scans running” summary, and reopening restores the exact progress instantly\n"
+        "• Notification permission is checked again before every scan or AI action, with a Proot-style Settings row when blocked\n"
+        "• Interstitials now cover major actions with a 60-second global cooldown\n"
+        "• The app reads the database size live; copy uses a 11,000+ floor instead of a hardcoded total\n"
         "• AI analysis is a background job now — the report reopens on the current page if Android recreates the activity\n"
         "• Email scans no longer freeze at 0% while the 181 validators load\n"
         "• Results and network lists render in chunks, so thousands of rows no longer freeze the screen\n"

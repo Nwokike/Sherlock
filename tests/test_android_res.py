@@ -43,3 +43,4 @@ def test_manifest_declares_data_sync_foreground_service():
     assert '"android.permission.FOREGROUND_SERVICE_DATA_SYNC" = true' in text
     assert '"android.permission.POST_NOTIFICATIONS" = true' in text
     assert 'res_dir = "android_res"' in text
+    assert 'dependencies = ["pyjnius"]' in text

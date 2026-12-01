@@ -725,19 +725,27 @@ def SettingsScreen(banner: Control | None = None) -> Control:
         service = center.service
         if service is None or service.notifications is None:
             return
-        enabled = await service.notifications_enabled()
-        state.notifications_enabled = bool(enabled)
+        granted = await service.request_permission()
+        state.notifications_enabled = bool(granted)
         state.progress_version += 1
-        if not enabled:
+        if not granted:
             await service.open_settings()
+        else:
+            if page is not None:
+                show_snack(
+                    page,
+                    "Notifications are enabled",
+                    bgcolor=AppColors.SUCCESS,
+                    duration=4000,
+                )
 
     notification_status = (
-        "Allowed — progress and completion alerts are visible"
+        "Allowed"
         if state.notifications_enabled
         else (
-            "Blocked — tap Open to allow scan alerts"
+            "Blocked: tap to allow"
             if state.notifications_enabled is False
-            else "Scan progress and completion alerts"
+            else "tap to check"
         )
     )
 
@@ -815,14 +823,13 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                 color=ft.Colors.with_opacity(tokens.OPACITY_SUBTLE, ft.Colors.OUTLINE),
             ),
             _setting_row(
-                ft.Icons.NOTIFICATIONS_ACTIVE_ROUNDED,
-                "Scan Notifications",
-                notification_status,
-                ft.TextButton(
-                    "Open",
-                    on_click=lambda e: asyncio.create_task(
-                        _open_notification_settings(e)
-                    ),
+                ft.Icons.NOTIFICATIONS_ROUNDED,
+                "Notifications",
+                "The persistent notification keeps your scans alive and "
+                "cancellable in the background",
+                value=notification_status,
+                on_tap=lambda e: asyncio.create_task(
+                    _open_notification_settings(e)
                 ),
             ),
         ]

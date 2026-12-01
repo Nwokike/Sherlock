@@ -462,15 +462,18 @@ Revisit when python-build publishes 3.15 assets.
 
 ### Android background jobs (2.3.0, flet-notifications 1.1.4)
 
-An 11,000-site sweep can take several minutes, so scan ownership is process-global. Username and
+A full-database sweep (11,000+ live sites) can take several minutes, so scan ownership is process-global. Username and
 email scans use independent engines and may run together; a second scan of the same
 mode is rejected while it is live, because each engine has one cancel event/worker slot. Scan
 ownership lives in `services/job_registry.py` (process-global, no Page references), so a recreated
-activity can cancel or reattach to the same work. `services/notification_service.py` mounts a fresh
-page-bound `Notifications` + `ft.Wakelock` pair per page (screen lock only while visible), and holds
-a process-global best-effort `PowerManager.PARTIAL_WAKE_LOCK` through the same job registry so
-network work continues with the screen off; a process-global center keeps the FGS
-notification in sync with the current page and defers a stop when no page exists. The FGS uses the
+activity can cancel or reattach to the same work. `services/ui_binding.py` reattaches the current
+page: job progress is published through `Page.run_task` so Flet's component scheduler resolves the
+new session, never the destroyed old one; the new page gets the live snapshot immediately.
+`services/notification_service.py` mounts a fresh page-bound `Notifications` + `ft.Wakelock` pair
+per page (screen lock only while visible), and holds a process-global best-effort
+`PowerManager.PARTIAL_WAKE_LOCK` through the same job registry so network work continues with the
+screen off. The notification center keeps the FGS summary and per-mode progress notifications in
+sync with the current page. The FGS uses the
 plugin's `com.dexterous.flutterlocalnotifications.ForegroundService` declared as `dataSync`, a LOW
 silent channel, progress, and a foreground Cancel action. Completion/failure use separate
 auto-cancel IDs. Notification taps set process-global intent fields consumed by AppShell, and the

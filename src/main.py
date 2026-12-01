@@ -94,6 +94,7 @@ from services.job_registry import registry
 from services.notification_service import NotificationService, center
 from services.sherlock_service import SearchProgress, SherlockService, SiteResult
 from services.storage_service import StorageService, get_storage
+from services.ui_binding import binding
 from services.update_service import UpdateService
 from state.controller_ctx import (
     ControllerMethods,
@@ -211,6 +212,7 @@ class AppController:
         state.is_searching = bool(
             state.username_searching or state.email_searching
         )
+        binding.notify()
 
     @staticmethod
     def _current_task() -> asyncio.Task | None:
@@ -281,6 +283,14 @@ class AppController:
             pass
         logger.info("KILL %s → all scan activity stopped", reason)
 
+    def _after_cached_kill(self, mode: str) -> None:
+        """Finish bookkeeping for a scan stopped by opening cached results."""
+        try:
+            asyncio.create_task(center.cancelled(mode))
+            asyncio.create_task(self._clear_active_job(mode))
+        except Exception:
+            pass
+
     def _register_search_task(self, mode: str) -> None:
         """Register the calling task as the active task for one mode."""
         task = asyncio.current_task()
@@ -303,14 +313,11 @@ class AppController:
         self._render_flush_task = asyncio.create_task(self._render_flusher())
 
     async def _render_flusher(self) -> None:
-        """The ONLY progress_version bumper during a scan (~2Hz max).
+        """Apply scan-time enrichment batches and ask the active page to bump.
 
-        Every bump invalidates every use_context(AppStateCtx) component and
-        re-renders + re-diffs + re-encodes the whole tree on the main loop —
-        Flet has no time-based render batching (session.py __updates_scheduler
-        drains per wake, MessagePack encode inline). Funneling all scan-time
-        mutations through this one window keeps the loop free for socket
-        receive and click dispatch.
+        The process-global binding runs the progress_version bump under the
+        CURRENT page's context. Direct writes from a task owned by a destroyed
+        page would otherwise schedule updates on the dead Flet session.
         """
         try:
             while True:
@@ -325,7 +332,7 @@ class AppController:
                     state.enrichment_version += 1
                 # Dirty alone means render — the enrichment tail after a
                 # scan completes also lands here (is_searching already False).
-                state.progress_version += 1
+                binding.notify()
         except asyncio.CancelledError:
             pass
 
@@ -370,6 +377,7 @@ class AppController:
         # by an old page keeps driving the current page's notification.
         self.notifications = NotificationService(self.page)
         center.bind(self.notifications)
+        binding.attach(self.page)
         # A new page has no mounted AI dialog; let AppShell reopen a pending
         # result even if the old page's close handler has not run yet.
         state.ai_dialog_open = False
@@ -434,6 +442,7 @@ class AppController:
             update_database=self.update_database,
             database_stats=self.database_stats,
             fetch_ai_models=self.fetch_ai_models,
+            show_interstitial=self.show_interstitial,
         )
         self._controller_methods = methods
 
@@ -851,6 +860,16 @@ class AppController:
             self._show_snack(MSG_SEARCH_OFFLINE, duration=10000)
             return
 
+        # Ask again on every action that starts background work. If the user
+        # denied notifications, the scan still runs but the OS notification
+        # (and its Cancel action) will be unavailable until they allow it.
+        if self.notifications is not None and not await center.ensure_permission():
+            self._show_snack(
+                "Notifications are off — you won't see progress or Cancel "
+                "outside the app. Enable them in Settings → Scan Notifications.",
+                duration=10000,
+            )
+
         # Only the username engine is replaced. An email scan is independent.
         self._kill_username_activity(f"username-search[{target_clean}]")
         if registry.begin(MODE_USERNAME, target_clean, self.sherlock_service) is None:
@@ -887,7 +906,7 @@ class AppController:
         state.username_progress = username_progress
         if state.search_mode == MODE_USERNAME:
             state.search_progress = username_progress
-        state.progress_version += 1
+        binding.notify()
         center.job_started(MODE_USERNAME, target_clean)
         await self._persist_active_job(MODE_USERNAME, target_clean)
         logger.info(
@@ -937,7 +956,7 @@ class AppController:
                 state.username_searching = False
                 self._sync_search_flag()
                 username_progress.is_running = False
-                state.progress_version += 1
+                binding.notify()
                 registry.finish(MODE_USERNAME)
                 await self._clear_active_job(MODE_USERNAME)
                 return
@@ -965,7 +984,7 @@ class AppController:
             # Explicit bump: the flusher only renders while is_searching,
             # and the final result object may be the live one (silent assign).
             await self._apply_progress(result)
-            state.progress_version += 1
+            binding.notify()
             registry.finish(MODE_USERNAME)
             await self._clear_active_job(MODE_USERNAME)
             await center.finish(
@@ -988,7 +1007,7 @@ class AppController:
                 state.username_searching = False
                 self._sync_search_flag()
                 username_progress.is_running = False
-                state.progress_version += 1
+                binding.notify()
                 state.search_error = str(e)
                 # Surface the failure — without this a hard crash renders as
                 # silently empty results. Keyword heuristic mirrors DDGS.
@@ -1205,7 +1224,7 @@ class AppController:
         if target:
             target.is_running = False
             target.is_cancelled = True
-        state.progress_version += 1
+        binding.notify()
         try:
             asyncio.create_task(center.cancelled(MODE_USERNAME))
             asyncio.create_task(self._clear_active_job(MODE_USERNAME))
@@ -1270,6 +1289,13 @@ class AppController:
             self._show_snack(ERR_INVALID_EMAIL)
             return
 
+        if self.notifications is not None and not await center.ensure_permission():
+            self._show_snack(
+                "Notifications are off — you won't see progress or Cancel "
+                "outside the app. Enable them in Settings → Scan Notifications.",
+                duration=10000,
+            )
+
         # Only the email engine is replaced. A username scan is independent.
         self._kill_email_activity(f"email-search[{email_clean}]")
         if registry.begin(MODE_EMAIL, email_clean, self.email_service) is None:
@@ -1312,13 +1338,13 @@ class AppController:
             state.email_progress = email_progress
             if state.search_mode == MODE_EMAIL:
                 state.search_progress = email_progress
-        state.progress_version += 1
+        binding.notify()
         center.job_started(MODE_EMAIL, email_clean)
         await self._persist_active_job(MODE_EMAIL, email_clean)
         logger.info("WATCHDOG: email search START %r", email_clean)
 
-        # Interstitial on every email search too — same v1.4.0 behavior
-        if self.ad_service:
+        # Interstitial on a full email search, not a single-platform re-check.
+        if self.ad_service and not focused:
             try:
                 await self.ad_service.show_interstitial()
             except Exception as exc:
@@ -1352,7 +1378,7 @@ class AppController:
                 state.email_searching = False
                 self._sync_search_flag()
                 email_progress.is_running = False
-                state.progress_version += 1
+                binding.notify()
                 registry.finish(MODE_EMAIL)
                 await self._clear_active_job(MODE_EMAIL)
                 return
@@ -1426,7 +1452,7 @@ class AppController:
                 if state.search_mode == MODE_EMAIL:
                     state.search_progress = None
                 email_progress.is_running = False
-                state.progress_version += 1
+                binding.notify()
                 registry.finish(MODE_EMAIL)
                 module = next(iter(only_modules or []))
                 await self._clear_active_job(MODE_EMAIL)
@@ -1487,7 +1513,7 @@ class AppController:
             # while is_searching, and result may be the live progress object
             # (silent assign).
             await self._apply_progress(result)
-            state.progress_version += 1
+            binding.notify()
             registry.finish(MODE_EMAIL)
             await self._clear_active_job(MODE_EMAIL)
             await center.finish(
@@ -1508,7 +1534,7 @@ class AppController:
             state.email_searching = False
             self._sync_search_flag()
             email_progress.is_running = False
-            state.progress_version += 1
+            binding.notify()
             logger.warning("Email search rejected: %s", ve)
             self._show_snack(str(ve))
             registry.finish(MODE_EMAIL)
@@ -1525,7 +1551,7 @@ class AppController:
             state.email_searching = False
             self._sync_search_flag()
             email_progress.is_running = False
-            state.progress_version += 1
+            binding.notify()
             state.search_error = str(e)
             msg = (
                 ERR_NETWORK
@@ -1562,7 +1588,7 @@ class AppController:
         if target:
             target.is_running = False
             target.is_cancelled = True
-        state.progress_version += 1
+        binding.notify()
         try:
             asyncio.create_task(center.cancelled(MODE_EMAIL))
             asyncio.create_task(self._clear_active_job(MODE_EMAIL))
@@ -1608,11 +1634,18 @@ class AppController:
         if not snapshot:
             return False
 
-        # Cancel any active scan if opening a different target
-        if state.is_searching:
-            # Opening a stored result replaces the live view; stop the scan
-            # so its next tick cannot overwrite the cached snapshot.
-            self._kill_all_activity(f"open-cached-result[{query}]")
+        # Opening a stored result replaces that mode's live view only. The
+        # other mode runs on an independent engine and must keep scanning.
+        if mode == MODE_USERNAME and state.username_searching:
+            self._kill_username_activity(f"open-cached-result[{query}]")
+            self._after_cached_kill(MODE_USERNAME)
+        elif mode == MODE_EMAIL and state.email_searching:
+            self._kill_email_activity(f"open-cached-result[{query}]")
+            self._after_cached_kill(MODE_EMAIL)
+        if not (state.username_searching or state.email_searching):
+            if self._render_flush_task and not self._render_flush_task.done():
+                self._render_flush_task.cancel()
+                self._render_flush_task = None
 
         if mode == MODE_USERNAME:
             found_objs = [
@@ -1714,7 +1747,10 @@ class AppController:
             state.email_results[:] = all_email
             state.email_results_address = query.strip()
             state.email_current = query.strip()
-            state.current_username = query.strip()
+            if not state.username_searching:
+                # Shared display target only; a live username scan keeps its
+                # own target for notification labels and result rendering.
+                state.current_username = query.strip()
             state.search_mode = MODE_EMAIL
             state.email_found_count = found_count
             state.email_not_found_count = sum(
@@ -1751,8 +1787,10 @@ class AppController:
             state.email_progress = email_progress
             state.search_progress = email_progress
 
-        state.is_searching = False
-        state.progress_version += 1
+        state.is_searching = bool(
+            state.username_searching or state.email_searching
+        )
+        binding.notify()
         if self._controller_methods and self._controller_methods.show_results:
             self._controller_methods.show_results()
         return True
@@ -1916,10 +1954,21 @@ class AppController:
 
     # --- Updates & Announcements --------------------------------------
 
+    async def show_interstitial(self) -> bool:
+        """One shared, cooldown-gated interstitial for major actions."""
+        if not self.ad_service:
+            return False
+        try:
+            return await self.ad_service.show_interstitial()
+        except Exception as exc:
+            logger.warning("Interstitial show failed: %s", exc)
+            return False
+
     async def update_database(self) -> dict:
         """Download and verify Maigret's latest site database."""
         if not self.sherlock_service:
             return {"error": "engine unavailable"}
+        await self.show_interstitial()
         result = await self.sherlock_service.update_database()
         if result.get("error"):
             self._show_snack(
@@ -2028,6 +2077,7 @@ class AppController:
         """
         if not self.sherlock_service:
             return {"error": "engine unavailable"}
+        await self.show_interstitial()
         summary = await self.sherlock_service.run_db_health(sample_size=sample_size)
         if summary.get("error"):
             self._show_snack(f"DB health failed: {summary['error']}", duration=10000)
@@ -2069,7 +2119,7 @@ class AppController:
         if update_info:
             state.update_available = True
             state.update_data = update_info
-            state.progress_version += 1
+            binding.notify()
             if update_info.get("mandatory"):
                 self.open_update_dialog()
             try:
@@ -2128,6 +2178,8 @@ class AppController:
             ft.AppLifecycleState.DETACH,
         )
         self._ai_router_background = background
+        if e.state == ft.AppLifecycleState.DETACH and self.notifications is not None:
+            center.activity_destroyed(self.notifications)
         try:
             await center.set_visible(not background)
         except Exception as exc:
@@ -2182,8 +2234,17 @@ async def main(page: ft.Page) -> None:
                 await controller.storage.flush()
         with contextlib.suppress(Exception):
             if controller.notifications:
+                center.activity_destroyed(controller.notifications)
                 center.detach(controller.notifications)
                 await controller.notifications.set_wakelock(False)
+        if not registry.active_count():
+            if (
+                controller._render_flush_task
+                and not controller._render_flush_task.done()
+            ):
+                controller._render_flush_task.cancel()
+                controller._render_flush_task = None
+        binding.detach(page)
         state.ai_dialog_open = False
         with contextlib.suppress(Exception):
             if controller.ad_service:

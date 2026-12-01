@@ -14,6 +14,7 @@ from core.state import state
 from services.ai_analysis import analyse_with_fallback
 from services.job_registry import registry
 from services.notification_service import center
+from services.ui_binding import binding
 
 logger = logging.getLogger("ai_job")
 
@@ -103,8 +104,15 @@ async def _run(
         detail = str(exc)[:300]
         logger.warning("AI analysis failed: %s", exc)
     finally:
-        state.ai_job_running = False
-        state.ai_job_version += 1
+        # This task may belong to a page Android has already destroyed. The
+        # observable writes above carried that dead page's context, so finish
+        # the job through the CURRENT binding: the version bump then schedules
+        # AppShell's pending-result effect on the live page, not the old one.
+        def _finish() -> None:
+            state.ai_job_running = False
+            state.ai_job_version += 1
+
+        binding.apply(_finish)
         registry.finish("ai", task=asyncio.current_task())
         await center.finish(
             "ai",

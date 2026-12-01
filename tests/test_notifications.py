@@ -17,14 +17,21 @@ from services.job_registry import registry
 def _reset_center():
     ns.center._service = None
     ns.center._epoch = 0
+    ns.center._destroyed = False
+    ns.center._last_emit.clear()
+    ns.center._activity_task = None
+    ns.center._sync_lock = asyncio.Lock()
     ns._cpu_lock = None
     ns._cpu_warned = False
-    ns._permission_requested = False
     state.pending_view = None
     state.pending_target = ""
     state.ui_intent_version = 0
     yield
     ns.center._service = None
+    ns.center._destroyed = False
+    ns.center._last_emit.clear()
+    ns.center._activity_task = None
+    ns.center._sync_lock = asyncio.Lock()
     state.pending_view = None
 
 
@@ -97,9 +104,21 @@ class _FakeService:
         self.stops = 0
         self.done = []
         self.wakelocks = []
+        self.progress = []
+        self.cancelled_progress = []
+        self.summaries = []
 
     async def update(self, body, checked, total, mode, target):
         self.updates.append((body, checked, total, mode, target))
+
+    async def show_progress(self, mode, target, body, checked, total):
+        self.progress.append((mode, target, body, checked, total))
+
+    async def cancel_progress(self, mode):
+        self.cancelled_progress.append(mode)
+
+    async def show_summary(self, count, mode=None, target=""):
+        self.summaries.append((count, mode, target))
 
     async def stop(self):
         self.stops += 1
@@ -121,6 +140,81 @@ def test_cross_mode_tap_resets_tab_and_filter():
     assert state.pending_results_tab == 0
     assert state.results_filter == ""
     assert state.filter_reset_version == 1
+
+
+def test_two_jobs_stack_progress_notifications():
+    async def scenario():
+        fake = _FakeService()
+        ns.center._service = fake
+        state.username_progress = SimpleNamespace(
+            checked_sites=10, total_sites=20, found=[]
+        )
+        state.email_progress = SimpleNamespace(
+            checked_modules=5, total_modules=10, found=[]
+        )
+        registry.begin("username", "alice", object())
+        registry.begin("email", "a@b.co", object())
+        await ns.center._sync_notifications()
+        assert fake.summaries and fake.summaries[0][0] == 2
+        assert {row[0] for row in fake.progress} == {"username", "email"}
+
+    asyncio.run(scenario())
+
+
+def test_activity_destroyed_leaves_a_static_summary():
+    async def scenario():
+        fake = _FakeService()
+        ns.center._service = fake
+        registry.begin("username", "alice", object())
+        ns.center.activity_destroyed()
+        await asyncio.sleep(0)
+        assert set(fake.cancelled_progress) == set(ns.PROGRESS_IDS)
+        assert fake.summaries and fake.summaries[0][0] == 1
+        assert fake.wakelocks and fake.wakelocks[-1] is False
+
+    asyncio.run(scenario())
+
+
+def test_old_page_cannot_destroy_the_new_pages_notifications():
+    async def scenario():
+        old = _FakeService()
+        new = _FakeService()
+        ns.center._service = new
+        ns.center.activity_destroyed(old)
+        await asyncio.sleep(0)
+        assert old.cancelled_progress == []
+        assert new.cancelled_progress == []
+
+    asyncio.run(scenario())
+
+
+def test_destroyed_activity_ignores_late_progress_syncs():
+    async def scenario():
+        fake = _FakeService()
+        ns.center._service = fake
+        registry.begin("username", "alice", object())
+        ns.center.activity_destroyed()
+        await asyncio.sleep(0)
+
+        fake.updates.clear()
+        await ns.center._sync_notifications()
+        assert fake.updates == []
+
+    asyncio.run(scenario())
+
+
+def test_progress_throttle_is_per_mode(monkeypatch):
+    fake = _FakeService()
+    ns.center._service = fake
+    calls = []
+    monkeypatch.setattr(ns.center, "_schedule_sync", lambda: calls.append(1))
+    registry.begin("username", "alice", object())
+    registry.begin("email", "a@b.co", object())
+
+    ns.center.job_progress("username", "alice", 1, 10, 0)
+    ns.center.job_progress("email", "a@b.co", 1, 10, 0)
+
+    assert len(calls) == 2
 
 
 def test_center_finishes_the_fgs_and_posts_a_result():
@@ -238,7 +332,7 @@ def _fake_ftn():
     )
 
 
-def test_permission_is_requested_once_per_process(monkeypatch):
+def test_permission_is_requested_again_after_denial(monkeypatch):
     monkeypatch.setattr(ns, "ftn", _fake_ftn())
     page = SimpleNamespace(
         platform=ft.PagePlatform.ANDROID,
@@ -246,9 +340,10 @@ def test_permission_is_requested_once_per_process(monkeypatch):
         run_task=lambda fn, *a, **k: None,
     )
     service = ns.NotificationService(page)
-    assert asyncio.run(service.request_permission()) is True
-    assert asyncio.run(service.request_permission()) is True
-    assert service.notifications.permission_requests == 1
+    service.notifications.permissions = False
+    assert asyncio.run(service.request_permission()) is False
+    assert asyncio.run(service.request_permission()) is False
+    assert service.notifications.permission_requests == 2
 
 
 def test_service_posts_low_silent_data_sync_progress(monkeypatch):
@@ -275,6 +370,52 @@ def test_service_posts_low_silent_data_sync_progress(monkeypatch):
     progress = android["progress"][1]
     assert progress == {"value": 5, "max": 10}
     assert call["payload"] == ns.intent_for("username", "alice")
+
+
+def test_fgs_update_signature_includes_mode_and_target(monkeypatch):
+    monkeypatch.setattr(ns, "ftn", _fake_ftn())
+    page = SimpleNamespace(
+        platform=ft.PagePlatform.ANDROID,
+        services=[],
+        run_task=lambda fn, *a, **k: None,
+    )
+    service = ns.NotificationService(page)
+
+    async def scenario():
+        await service.update("Analysing the dossier with AI…", 0, 0, "ai", "alice")
+        # Same body/counts, different target: must not reuse the stale payload.
+        await service.update("Analysing the dossier with AI…", 0, 0, "ai", "bob")
+        await service.update("Analysing the dossier with AI…", 0, 0, "ai", "bob")
+        assert len(service.notifications.fgs) == 2
+        assert service.notifications.fgs[1]["payload"] == ns.intent_for("ai", "bob")
+
+    asyncio.run(scenario())
+
+
+def test_stop_failure_falls_back_to_native_stop(monkeypatch):
+    monkeypatch.setattr(ns, "ftn", _fake_ftn())
+    native = []
+    monkeypatch.setattr(
+        ns, "_native_stop_foreground", lambda: native.append(1) or True
+    )
+
+    class _BrokenStop(_FakeNotifications):
+        async def stop_foreground_service(self):
+            raise RuntimeError("Session closed")
+
+    page = SimpleNamespace(
+        platform=ft.PagePlatform.ANDROID,
+        services=[],
+        run_task=lambda fn, *a, **k: None,
+    )
+    service = ns.NotificationService(page)
+    # Replace with a failing bridge but keep the same page/state.
+    service.notifications = _BrokenStop()
+    service._fgs_running = True
+
+    asyncio.run(service.stop())
+    assert native == [1]
+    assert service._fgs_running is False
 
 
 def test_completion_notification_wraps_android_options(monkeypatch):

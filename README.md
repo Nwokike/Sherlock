@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  Dual-mode OSINT — hunt usernames across 10,000+ networks and emails across 180+ platforms simultaneously
+  Dual-mode OSINT — hunt usernames across a live 11,000+ network database and emails across 180+ platforms simultaneously
 </p>
 
 <p align="center">
@@ -40,7 +40,7 @@
 
 | Capability | Description |
 | :--- | :--- |
-| **10,000+ Username Networks** | Username OSINT via the Maigret engine — GitHub, Instagram, Discord, Telegram, SoundCloud, and thousands more across international, regional, and specialized networks. Recursive search expands from discovered IDs. |
+| **11,000+ Username Networks (live)** | Username OSINT via the Maigret engine — GitHub, Instagram, Discord, Telegram, SoundCloud, and thousands more across international, regional, and specialized networks. The app shows the exact live database count, which grows when you update the database. Recursive search expands from discovered IDs. |
 | **180+ Email Platforms** | Email OSINT via `holehe` — registration checks with masked recovery email + phone hints and honest Unavailable/Rate-Limited separation. |
 | **TLS Profile Email Checks** | curl-cffi profiles (Chrome 131 / Android / 120) for holehe-v2's 18 impersonation-backed validators; the other 163 use plain HTTP (mostly HTTP/1.1). |
 | **Profile Enrichment** | `socid-extractor` (272 schemes) — avatar, bio, followers, location, company, verified, personal links. Basic (fast) / Full (API mutations) modes. |
@@ -48,7 +48,7 @@
 | **AI Analysis Export** | Optional narrative investigation summary produced through the built-in Kiri Router and saved as Markdown — no API key and no cloud account. The report is sent to the model you select. |
 | **6-Layer On-Device Cache** | Compiled database pickle (2.88× faster cold start), avatar images, report fingerprints, geo lookups, inverted tag indices, and TTL DNS cache. |
 | **Fast Offline Scans** | Local-first database — scan instantly without an initial download. |
-| **Selective Target Scope** | Scan depth (All 10,000+ / Top 5,000 / Top 2,500 / Top 1,000 / Top 500), custom manifest support, and per-category network browsing. |
+| **Selective Target Scope** | Scan depth (All live / Top 5,000 / Top 2,500 / Top 1,000 / Top 500), custom manifest support, and per-category network browsing. |
 | **History + Typeahead** | Local search history with `Dismissible` swipe-to-delete and `SearchBar` typeahead suggestions. |
 
 ---
@@ -61,7 +61,7 @@
     <td width="50%"><img src="screenshots/home_email_search.png" width="100%" alt="Home - Email Search" /></td>
   </tr>
   <tr>
-    <td align="center"><em>Username search across 10,000+ social networks with quick scan options.</em></td>
+    <td align="center"><em>Username search across 11,000+ social networks with quick scan options.</em></td>
     <td align="center"><em>Email lookup across 180+ platforms with password recovery checks.</em></td>
   </tr>
 </table>
@@ -104,7 +104,7 @@
 ## Features
 
 - **Gold-Branded Design System** — Solarized Light (Pure White) and Monokai themes aligned to the bronze-gold detective logo. `ScrollbarTheme` / `ChipTheme` / `TabBarTheme` / `CardTheme` / `PageTransitionsTheme` unified in `AppTheme`.
-- **Dual-Mode OSINT** — Username (Maigret, 10,000+ networks) + Email (holehe-v2) with material `SegmentedButton` pill and type-ahead `SearchBar`.
+- **Dual-Mode OSINT** — Username (Maigret, live 11,000+ networks) + Email (holehe-v2) with material `SegmentedButton` pill and type-ahead `SearchBar`.
 - **Profile Enrichment** — `socid-extractor` post-scan enrichment: avatar guard (`https` only), bio, followers, location, company, verified badge, personal link — Basic/Full modes via `mutate_url` API schemes.
 - **Live Text-Search Filters** — Instantly filter thousands of results as the scanner runs. `ListView(build_controls_on_demand=True)` virtualization + `SelectionArea` long-press. Results sort A–Z by platform.
 - **Tap-to-Open + Share + Haptic** — Tap result → browser; copy/share via `Clipboard` + `Share`; `HapticFeedback` on search/copy/share.
@@ -112,7 +112,7 @@
 - **Email Concurrency + Filters** — Slider 4–30, Found-Only toggle, TLS-profile choice, a one-pass retry of blocked checks, and an optional Adobe recovery-probe skip.
 - **Recursive Results Stay Whole** — Discovered IDs are scanned without replacing the primary result set; each secondary find carries a `via <id>` tag.
 - **Concurrent Username + Email** — The two engines are independent, so a username scan and an email scan can run together; a second scan of the same type is blocked instead of silently cancelling the live one.
-- **11,000-Site Background Scans** — A full sweep can take several minutes, so `flet-notifications` keeps it running in the background with a `dataSync` foreground service, live progress, and Cancel. Completion/failure alerts open the same Results; the screen wake lock releases when the app leaves the screen, while a partial CPU wake lock keeps the scan running. A recreated activity reattaches to the live job and the same Results surface.
+- **Full-Database Background Scans (11,000+ live sites)** — A full sweep can take several minutes, so `flet-notifications` keeps it running in the background with a `dataSync` foreground service, live progress, and Cancel. Completion/failure alerts open the same Results; the screen wake lock releases when the app leaves the screen, while a partial CPU wake lock keeps the scan running. A recreated activity reattaches to the live job and the same Results surface.
 - **AI Analysis Preview** — The export opens a live dialog: spinner while the router works, then a scrollable Markdown report with Save and Copy. AI runs as a process-global job, so the report reopens after an activity recreation.
 - **Chunked Result Lists** — Results and the network picker render 150 rows first and load more on scroll, so a 10k Not Found list never freezes the screen.
 - **History** — `Dismissible` swipe-to-delete rows, `Banner` offline strip, `SearchBar` history typeahead, type-ahead `Chip` filters.
@@ -130,7 +130,7 @@
 | Layer | Technology | Purpose |
 | :--- | :--- | :--- |
 | **Frontend** | Flet 1.1.4 (Flutter 3.47) on Python 3.14 | Cross-platform UI — `SegmentedButton`, `Chip`, `Banner`, `BottomSheet`, `Dismissible`, `Markdown` + services (`HapticFeedback`, `Share`, `Connectivity`) |
-| **Scan Core** | `maigret 0.6.7` (10,000+ sites) + `holehe-v2 1.0.3` (181 validators) | Username + Email OSINT on isolated worker threads with private event loops |
+| **Scan Core** | `maigret 0.6.7` (live 11,000+ sites) + `holehe-v2 1.0.3` (181 validators) | Username + Email OSINT on isolated worker threads with private event loops |
 | **Email TLS** | `curl-cffi 0.16.3` (Chrome 131 / Android / 120 profiles) | TLS profile for the 18 impersonation-backed holehe-v2 checks |
 | **Enrichment** | `socid-extractor 0.1.2` (272 schemes) | Post-scan avatar/bio/metrics via `batch_enrich` (Basic/Full `use_mutations`) |
 | **Reports** | `reportlab` + `xmind` + `networkx` | Gold PDF dossiers, XMind mind maps, identity network analytics |
@@ -156,7 +156,7 @@ graph TB
     end
 
     subgraph GLOBAL_RESOURCES ["🌐 EDGE DATABASE & PROVIDERS"]
-        Targets["🎯 10,000+ Social + 180+ Email Servers (HTTPS)"]
+        Targets["🎯 11,000+ Social (live) + 180+ Email Servers (HTTPS)"]
     end
 
     Engine ==>|HTTPS GET/POST| Targets
@@ -174,7 +174,7 @@ To optimize execution speed, tune the sliders in Settings:
 | **Top 500** | 500 ranked networks | **~30 Seconds** | Quick broad sweep of the biggest platforms |
 | **Top 1,000** | 1,000 ranked networks | **~1–2 Minutes** | Balanced coverage and speed |
 | **Email (holehe-v2)** | 181 validators | **10–30 s** | Use concurrency Slider 4–30; higher = faster but more rate-limits |
-| **Full Sweep** | 10,000+ Sites | **4–8 Minutes** | Deep exhaustive OSINT reports and full footprint audits |
+| **Full Sweep** | Full live database | **4–8 Minutes** | Deep exhaustive OSINT reports and full footprint audits |
 
 ---
 

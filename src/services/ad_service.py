@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Callable
 
 import flet as ft
@@ -49,6 +50,10 @@ class AdService:
 
     INTERSTITIAL_ID_ANDROID_TEST = "ca-app-pub-3940256099942544/1033173712"
     INTERSTITIAL_ID_ANDROID_PROD = "ca-app-pub-5679949845754640/2758003779"
+    # Proot parity: one global cooldown for every major action. Class-level so
+    # an activity recreation (new AdService) cannot reset the 60 s window.
+    INTERSTITIAL_MIN_INTERVAL_SEC = 60.0
+    _last_interstitial_at: float | None = None
 
     def __init__(self, page: ft.Page):
         self.page = page
@@ -202,11 +207,33 @@ class AdService:
         """Show an interstitial — preloaded when ready, else a fresh
         self-loading instance (the same proven pattern as spaninsight's
         fallback path). Returns True when a show was triggered."""
-        if not _HAS_ADS or not self._is_mobile() or not self._can_request_ads:
+        if not _HAS_ADS or not self._is_mobile():
             logger.debug(
-                "AdService: interstitial skipped — ads unavailable or consent gate closed"
+                "AdService: interstitial skipped — ads unavailable or non-mobile"
             )
             return False
+        if self._is_shutting_down:
+            logger.debug("AdService: interstitial skipped — shutting down")
+            return False
+        if not self._can_request_ads:
+            # Same gate as preload: UMP explicitly said ads may not be
+            # requested in this session. A fresh fallback instance must not
+            # bypass that consent decision.
+            logger.debug(
+                "AdService: interstitial skipped — consent gate closed"
+            )
+            return False
+        last = type(self)._last_interstitial_at
+        if last is not None:
+            elapsed = time.monotonic() - last
+            if elapsed < self.INTERSTITIAL_MIN_INTERVAL_SEC:
+                logger.debug(
+                    "AdService: interstitial skipped, %.0fs since the last one "
+                    "(min interval %.0fs)",
+                    elapsed,
+                    self.INTERSTITIAL_MIN_INTERVAL_SEC,
+                )
+                return False
         if self.interstitial is not None:
             ad_to_show = self.interstitial
             self.interstitial = None
@@ -215,6 +242,7 @@ class AdService:
             self._shown_interstitial = ad_to_show
             try:
                 await ad_to_show.show()
+                type(self)._last_interstitial_at = time.monotonic()
                 logger.debug("InterstitialAd shown (preloaded instance)")
                 return True
             except Exception as e:
@@ -252,6 +280,7 @@ class AdService:
         self._shown_interstitial = ad
         if ad not in self.page.services:
             self.page.services.append(ad)
+        type(self)._last_interstitial_at = time.monotonic()
         logger.info("AdService: fresh interstitial queued — it will show on load")
         return True
 

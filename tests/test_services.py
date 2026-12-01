@@ -100,3 +100,37 @@ class TestSiteResult:
         assert sr.site_name == "GitHub"
         assert sr.status == "Claimed"
         assert sr.query_time == 0.12
+
+
+def test_concurrent_database_loads_share_one_parse(monkeypatch):
+    """Home/Sites/Settings can all request the DB on the same first frame."""
+    import asyncio
+
+    from core.state import state
+    from services.sherlock_service import SherlockService
+
+    async def scenario():
+        service = SherlockService()
+        calls = []
+
+        async def fake_load(force=False):
+            calls.append(1)
+            await asyncio.sleep(0.02)
+            service._sites_dict = {"one": object()}
+            service._total_sites = 1
+            service._last_config = (
+                state.custom_manifest.strip() if state.custom_manifest else "",
+                state.use_local_db,
+                state.ignore_exclusions,
+                state.nsfw_enabled,
+                state.scan_depth,
+                tuple(state.unhealthy_sites or ()),
+            )
+            return 1
+
+        monkeypatch.setattr(service, "_load_sites_unlocked", fake_load)
+        results = await asyncio.gather(*(service.load_sites() for _ in range(4)))
+        assert results == [1, 1, 1, 1]
+        assert len(calls) == 1
+
+    asyncio.run(scenario())

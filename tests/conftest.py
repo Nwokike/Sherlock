@@ -184,6 +184,16 @@ def _reset_shared_services_and_storage():
 
 
 @pytest.fixture(autouse=True)
+def _reset_graph_server():
+    """The viewer HTTP server is process-global; never leak it across tests."""
+    from services import graph_service
+
+    graph_service.stop_graph_server()
+    yield
+    graph_service.stop_graph_server()
+
+
+@pytest.fixture(autouse=True)
 def _reset_router_and_ai_state():
     """Router globals and AI observables are process-wide — restore them."""
     import services.router as router

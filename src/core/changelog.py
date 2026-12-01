@@ -6,7 +6,8 @@ CHANGELOG: dict[str, str] = {
     "2.3.1": (
         "• PDF Intelligence Dossier saves again: a corrupt cached avatar is now detected, discarded, and skipped instead of aborting the report\n"
         "• Identity Network Analysis scrolls properly on phones, so hubs and communities are no longer cut off\n"
-        "• Interactive graph viewer works on Android: pyvis templates are read from the packaged site-packages zip\n"
+        "• Interactive graph viewer works on Android: pyvis templates load from the packaged zip and the graph opens through a local loopback link instead of a file:// URI\n"
+        "• Email export no longer offers PDF/XMind (username-only); email graph targets the email address with no phantom Unknown account\n"
         "• XMind category sheets generate cleanly without the addSheet warning\n"
         "• Same live database with 11,000+ platforms and every 2.3.0 feature; this patch is export and viewer fixes only\n"
     ),

@@ -8,6 +8,11 @@ full names, bio links, and cross-platform handles).
 from __future__ import annotations
 
 import logging
+import os
+import secrets
+import threading
+from functools import partial
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from jinja2 import BaseLoader, Environment, TemplateNotFound
@@ -396,6 +401,137 @@ class _PyvisTemplateLoader(BaseLoader):
         raise TemplateNotFound(template)
 
 
+_graph_lock = threading.Lock()
+_graph_server: ThreadingHTTPServer | None = None
+_graph_thread: threading.Thread | None = None
+_graph_path = None
+_graph_token: str | None = None
+_graph_url: str | None = None
+
+
+class _GraphFileHandler(BaseHTTPRequestHandler):
+    """Serve exactly one graph HTML file over loopback, nothing else."""
+
+    def __init__(self, *args, html_path=None, token=None, **kwargs):
+        self._html_path = html_path
+        self._token = token
+        super().__init__(*args, **kwargs)
+
+    def _host_ok(self) -> bool:
+        port = self.server.server_port
+        host = self.headers.get("Host", "")
+        return host in {f"127.0.0.1:{port}", f"localhost:{port}"}
+
+    def _serve(self, *, head: bool) -> None:
+        expected = f"/view/{self._token}/identity_graph.html"
+        if (
+            not self._host_ok()
+            or self._html_path is None
+            or self.path.split("?", 1)[0] != expected
+        ):
+            self.send_error(404)
+            return
+        try:
+            payload = self._html_path.read_bytes()
+        except OSError:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        if not head:
+            self.wfile.write(payload)
+
+    def do_GET(self):
+        self._serve(head=False)
+
+    def do_HEAD(self):
+        self._serve(head=True)
+
+    def log_message(self, _format, *args):
+        logger.debug("Graph viewer server: " + _format, *args)
+
+
+def _stop_graph_server_locked() -> None:
+    """Stop and clear the current server. Caller holds `_graph_lock`."""
+    global _graph_server, _graph_thread, _graph_path, _graph_token, _graph_url
+    server, thread = _graph_server, _graph_thread
+    _graph_server = None
+    _graph_thread = None
+    _graph_path = None
+    _graph_token = None
+    _graph_url = None
+    if server is None:
+        return
+    try:
+        server.shutdown()
+        server.server_close()
+    except Exception as exc:
+        logger.debug("Graph viewer server stop failed: %s", exc)
+    if thread is not None and thread is not threading.current_thread():
+        thread.join(timeout=2.0)
+
+
+def stop_graph_server() -> None:
+    with _graph_lock:
+        _stop_graph_server_locked()
+
+
+def serve_graph_html(html_path: Any) -> str | None:
+    """Serve the viewer over loopback so Android can open it.
+
+    `file://` URIs are rejected by Android's StrictMode (FileUriExposed) when
+    handed to another app, which is why the desktop viewer worked while the
+    phone failed. A loopback HTTP URL is an ordinary web URL for the browser.
+    """
+    global _graph_server, _graph_thread, _graph_path, _graph_token, _graph_url
+
+    from pathlib import Path
+
+    path = Path(html_path).resolve()
+    if not path.is_file():
+        return None
+    with _graph_lock:
+        if (
+            _graph_server is not None
+            and _graph_thread is not None
+            and _graph_thread.is_alive()
+            and _graph_path == path
+            and _graph_url
+        ):
+            return _graph_url
+        _stop_graph_server_locked()
+
+        token = secrets.token_urlsafe(16)
+        server = None
+        try:
+            handler = partial(_GraphFileHandler, html_path=path, token=token)
+            server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+            thread = threading.Thread(
+                target=server.serve_forever, name="graph-viewer", daemon=True
+            )
+            thread.start()
+        except Exception as exc:
+            if server is not None:
+                try:
+                    server.server_close()
+                except Exception:
+                    pass
+            logger.warning("Graph viewer server failed: %s", exc)
+            return None
+        _graph_server = server
+        _graph_thread = thread
+        _graph_path = path
+        _graph_token = token
+        _graph_url = (
+            f"http://127.0.0.1:{server.server_port}"
+            f"/view/{token}/identity_graph.html"
+        )
+        return _graph_url
+
+
 def export_pyvis_html(G: Any, out_path: Any) -> Any:
     """Write a self-contained interactive graph (P4-6, pyvis inline CDN).
 
@@ -436,7 +572,9 @@ def export_pyvis_html(G: Any, out_path: Any) -> Any:
 
         out = Path(out_path)
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(net.generate_html(notebook=False), encoding="utf-8")
+        tmp = out.with_name(out.name + ".tmp")
+        tmp.write_text(net.generate_html(notebook=False), encoding="utf-8")
+        os.replace(tmp, out)
         logger.info("Interactive graph written: %s", out)
         return out
     except Exception as exc:

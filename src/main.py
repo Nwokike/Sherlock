@@ -2241,10 +2241,12 @@ async def main(page: ft.Page) -> None:
     global _ATEXIT_REGISTERED
     import atexit
 
+    from services import graph_service
     from services import router as ai_router
 
     if not _ATEXIT_REGISTERED:
         atexit.register(ai_router.shutdown)
+        atexit.register(graph_service.stop_graph_server)
         _ATEXIT_REGISTERED = True
     logging.basicConfig(
         level=logging.INFO,

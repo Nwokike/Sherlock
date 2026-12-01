@@ -223,10 +223,20 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
 
                 controller.close_dialog()
                 progress = app_state.search_progress
-                if not progress:
+                from core.constants import MODE_EMAIL as _MODE_EMAIL
+
+                email_rows = (
+                    list(app_state.email_results or [])
+                    if app_state.search_mode == _MODE_EMAIL
+                    else []
+                )
+                if not progress and not email_rows:
                     return
                 await controller.show_interstitial()
-                is_email = getattr(progress, "email", None) is not None
+                is_email = (
+                    app_state.search_mode == _MODE_EMAIL
+                    or getattr(progress, "email", None) is not None
+                )
                 username = (
                     app_state.email_results_address or "unknown"
                     if is_email
@@ -578,11 +588,22 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                 get_graph_analytics,
             )
 
-            username = app_state.last_results_username or getattr(
-                progress, "username", "target"
+            is_email_graph = (
+                app_state.search_mode == "email"
+                or getattr(progress, "email", None) is not None
             )
-            found = list(progress.found)
-            enrichments = _report_enrichments(progress, app_state.enrichments)
+            if is_email_graph:
+                # EmailResult has no site_name/url_user; passing it as an
+                # account list produced a bogus "Unknown" node.
+                username = app_state.email_results_address or "email"
+                found = []
+                enrichments = {}
+            else:
+                username = app_state.last_results_username or getattr(
+                    progress, "username", "target"
+                )
+                found = list(progress.found)
+                enrichments = _report_enrichments(progress, app_state.enrichments)
             email_results = list(app_state.email_results or [])
 
             def _compute():
@@ -743,17 +764,27 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                 try:
                     from pathlib import Path as _Path
 
-                    from services.graph_service import export_pyvis_html
+                    from services.graph_service import (
+                        export_pyvis_html,
+                        serve_graph_html,
+                    )
                     from services.storage_service import get_cache_dir
 
-                    saved = export_pyvis_html(
-                        G, _Path(get_cache_dir()) / "identity_graph.html"
+                    saved = await asyncio.to_thread(
+                        export_pyvis_html,
+                        G,
+                        _Path(get_cache_dir()) / "identity_graph.html",
                     )
                     if not saved:
                         raise RuntimeError("pyvis export unavailable")
+                    url = await asyncio.to_thread(serve_graph_html, saved)
+                    if not url:
+                        raise RuntimeError("viewer server unavailable")
                     from core.platform_services import url_launcher
 
-                    await url_launcher().launch_url(saved.as_uri())
+                    await url_launcher().launch_url(
+                        url, mode=ft.LaunchMode.EXTERNAL_APPLICATION
+                    )
                 except Exception as exc:
                     logger.warning("Interactive viewer failed: %s", exc)
                     from core.notify import show_snack
@@ -899,10 +930,20 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
             controller.open_sheet(dlg)
 
         def _show_export_dialog(e):
+            from core.constants import MODE_EMAIL as _MODE_EMAIL
             from core.state import state as app_state
 
-            if not app_state.search_progress:
+            email_rows = (
+                list(app_state.email_results or [])
+                if app_state.search_mode == _MODE_EMAIL
+                else []
+            )
+            if not app_state.search_progress and not email_rows:
                 return
+            is_email_results = (
+                app_state.search_mode == _MODE_EMAIL
+                or getattr(app_state.search_progress, "email", None) is not None
+            )
             sheet = ft.BottomSheet(
                 content=ft.Container(
                     content=ft.ListView(
@@ -926,34 +967,45 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                                     ),
                                 ),
                             ),
-                            ft.ListTile(
-                                title=ft.Text(
-                                    "PDF Intelligence Dossier (.pdf)",
-                                    weight=ft.FontWeight.W_600,
-                                ),
-                                subtitle=ft.Text("Gold-branded printable report"),
-                                leading=ft.Icon(
-                                    ft.Icons.PICTURE_AS_PDF_ROUNDED,
-                                    color=AppColors.PRIMARY,
-                                ),
-                                on_click=lambda e: (
-                                    controller.close_dialog(),
-                                    _on_export_click("pdf"),
-                                ),
-                            ),
-                            ft.ListTile(
-                                title=ft.Text(
-                                    "XMind Mind Map (.xmind)",
-                                    weight=ft.FontWeight.W_600,
-                                ),
-                                subtitle=ft.Text("Visual intelligence case file"),
-                                leading=ft.Icon(
-                                    ft.Icons.HUB_ROUNDED, color=AppColors.PRIMARY
-                                ),
-                                on_click=lambda e: (
-                                    controller.close_dialog(),
-                                    _on_export_click("xmind"),
-                                ),
+                            *(
+                                []
+                                if is_email_results
+                                else [
+                                    ft.ListTile(
+                                        title=ft.Text(
+                                            "PDF Intelligence Dossier (.pdf)",
+                                            weight=ft.FontWeight.W_600,
+                                        ),
+                                        subtitle=ft.Text(
+                                            "Gold-branded printable report"
+                                        ),
+                                        leading=ft.Icon(
+                                            ft.Icons.PICTURE_AS_PDF_ROUNDED,
+                                            color=AppColors.PRIMARY,
+                                        ),
+                                        on_click=lambda e: (
+                                            controller.close_dialog(),
+                                            _on_export_click("pdf"),
+                                        ),
+                                    ),
+                                    ft.ListTile(
+                                        title=ft.Text(
+                                            "XMind Mind Map (.xmind)",
+                                            weight=ft.FontWeight.W_600,
+                                        ),
+                                        subtitle=ft.Text(
+                                            "Visual intelligence case file"
+                                        ),
+                                        leading=ft.Icon(
+                                            ft.Icons.HUB_ROUNDED,
+                                            color=AppColors.PRIMARY,
+                                        ),
+                                        on_click=lambda e: (
+                                            controller.close_dialog(),
+                                            _on_export_click("xmind"),
+                                        ),
+                                    ),
+                                ]
                             ),
                             ft.ListTile(
                                 title=ft.Text(
@@ -1111,7 +1163,7 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
             )
         )
         # Export is available in both modes: email supports CSV/JSON/TXT/
-        # Markdown/HTML and AI analysis; PDF/XMind show visible guidance.
+        # Markdown/HTML and AI analysis; the sheet hides username-only PDF/XMind.
         _actions.append(
             ft.IconButton(
                 icon=ft.Icons.DOWNLOAD_ROUNDED,

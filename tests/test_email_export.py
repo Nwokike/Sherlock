@@ -4,6 +4,14 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import flet as ft
+
+from app_shell import _build_appbar
+from core.constants import MODE_EMAIL, MODE_USERNAME
+from core.state import state
+from services.email_service import EmailSearchProgress
+from services.sherlock_service import SearchProgress
+
 ROWS = [
     {
         "name": "gravatar",
@@ -147,3 +155,72 @@ class TestV2ExtrasRendering:
         texts = self._texts(card)
         # Ten extra fields are counted, not silently cut to six.
         assert any("10 fields" in t for t in texts)
+
+
+class _SheetController:
+    def __init__(self):
+        self.sheet = None
+
+    def open_sheet(self, sheet):
+        self.sheet = sheet
+
+    def close_dialog(self):
+        pass
+
+    async def show_interstitial(self):
+        return True
+
+
+def _export_sheet(mode, progress, rows):
+    controller = _SheetController()
+    state.search_mode = mode
+    state.search_progress = progress
+    state.email_results[:] = rows
+    state.email_results_address = "user@example.com"
+    state.last_results_username = "alice"
+    appbar = _build_appbar("results", 0, controller)
+    export = next(
+        action for action in appbar.actions if action.tooltip == "Export"
+    )
+    export.on_click(None)
+    return controller.sheet
+
+
+def _tile_titles(sheet):
+    return [
+        tile.title.value
+        for tile in sheet.content.content.controls
+        if isinstance(tile, ft.ListTile)
+    ]
+
+
+def test_email_export_sheet_hides_username_only_formats():
+    sheet = _export_sheet(
+        MODE_EMAIL,
+        EmailSearchProgress(email="user@example.com", total_modules=181),
+        ROWS,
+    )
+    titles = _tile_titles(sheet)
+    assert not any("PDF Intelligence Dossier" in title for title in titles)
+    assert not any("XMind Mind Map" in title for title in titles)
+    assert any("CSV Spreadsheet" in title for title in titles)
+    assert any("Markdown Report" in title for title in titles)
+
+
+def test_username_export_sheet_keeps_pdf_and_xmind():
+    sheet = _export_sheet(
+        MODE_USERNAME,
+        SearchProgress(username="alice", total_sites=10, is_running=False),
+        [],
+    )
+    titles = _tile_titles(sheet)
+    assert any("PDF Intelligence Dossier" in title for title in titles)
+    assert any("XMind Mind Map" in title for title in titles)
+
+
+def test_email_export_sheet_works_after_focused_recheck():
+    sheet = _export_sheet(MODE_EMAIL, None, ROWS)
+    assert sheet is not None
+    titles = _tile_titles(sheet)
+    assert any("CSV Spreadsheet" in title for title in titles)
+    assert not any("PDF Intelligence Dossier" in title for title in titles)

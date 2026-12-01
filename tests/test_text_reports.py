@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import urllib.error
+import urllib.request
 from types import SimpleNamespace
+
+import pytest
 
 
 def _result(site="GitHub", url="https://github.com/x", tags=None):
@@ -121,6 +125,47 @@ class TestGraphExports:
         content = out.read_text(encoding="utf-8")
         assert "network" in content.lower()
         assert len(content) > 5000  # inline CDN assets present
+
+    def test_email_graph_has_no_unknown_account_node(self):
+        from services.graph_service import build_identity_graph
+
+        G = build_identity_graph(
+            "user@example.com",
+            [],
+            {},
+            [{"name": "gravatar", "domain": "gravatar.com", "exists": True}],
+        )
+        assert "target:user@example.com" in G
+        assert "email_acc:gravatar.com" in G
+        assert not any("Unknown" in node for node in G.nodes)
+
+    def test_viewer_loopback_serves_only_the_token_path(self, tmp_path):
+        from services.graph_service import (
+            serve_graph_html,
+            stop_graph_server,
+        )
+
+        html = tmp_path / "identity_graph.html"
+        html.write_text("<html><body>viewer</body></html>", encoding="utf-8")
+        url = serve_graph_html(html)
+        assert url and url.startswith("http://127.0.0.1:")
+        assert "/view/" in url
+
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        assert opener.open(url, timeout=2).read() == html.read_bytes()
+        assert opener.open(url + "?refresh=1", timeout=2).status == 200
+        with pytest.raises(urllib.error.HTTPError):
+            opener.open(url.replace("/identity_graph.html", "/other"), timeout=2)
+
+        head = urllib.request.Request(url, method="HEAD")
+        assert opener.open(head, timeout=2).status == 200
+        # Same path reuses the running server instead of replacing it.
+        assert serve_graph_html(html) == url
+
+        port = url.split(":")[2].split("/")[0]
+        stop_graph_server()
+        with pytest.raises((urllib.error.URLError, ConnectionError)):
+            opener.open(f"http://127.0.0.1:{port}/", timeout=1)
 
 
 class TestXmindUpgrade:

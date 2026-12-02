@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from functools import lru_cache
 
 import flet as ft
 from flet import Control
@@ -29,6 +30,8 @@ from core.constants import (
     KIRI_APPS_PLAY_URL,
     KIRI_APPS_URL,
     MAX_CONNECTIONS_RANGE,
+    PHONE_CONCURRENCY_RANGE,
+    PHONE_TIMEOUT_RANGE,
     PLAY_STORE_URL,
     PRIVACY_POLICY_URL,
     REQUEST_TIMEOUT_RANGE,
@@ -58,6 +61,12 @@ from core.constants import (
     STORAGE_NO_PASSWORD_RECOVERY,
     STORAGE_NSFW,
     STORAGE_PERMUTE,
+    STORAGE_PHONE_ALLOW_LOUD,
+    STORAGE_PHONE_CATEGORIES,
+    STORAGE_PHONE_CONCURRENCY,
+    STORAGE_PHONE_MODULES,
+    STORAGE_PHONE_REGION,
+    STORAGE_PHONE_TIMEOUT,
     STORAGE_PROXY_URL,
     STORAGE_RECURSIVE_SEARCH,
     STORAGE_RETRIES,
@@ -77,6 +86,26 @@ from state.app_state import AppStateCtx
 from state.controller_ctx import ControllerMethodsCtx
 
 logger = logging.getLogger("SettingsScreen")
+
+
+@lru_cache(maxsize=1)
+def _phone_region_choices() -> tuple[list[str], dict[str, str]]:
+    try:
+        import phonenumbers
+        import pycountry
+
+        codes = sorted(phonenumbers.SUPPORTED_REGIONS)
+    except Exception:
+        return [""], {"": "Auto (country code required)"}
+    labels = {"": "Auto (country code required)"}
+    for code in codes:
+        try:
+            country = pycountry.countries.get(alpha_2=code)
+            name = country.name if country is not None else code
+        except Exception:
+            name = code
+        labels[code] = f"{code} · {name}"
+    return ["", *codes], labels
 
 
 def _setting_row(
@@ -391,6 +420,40 @@ def SettingsScreen(banner: Control | None = None) -> Control:
         asyncio.create_task(
             _persist(STORAGE_EMAIL_RETRY, "true" if val else "false")
         )
+
+    def _on_phone_timeout_change(val: str):
+        state.phone_timeout = clamp_range(int(val), PHONE_TIMEOUT_RANGE)
+        asyncio.create_task(
+            _persist(STORAGE_PHONE_TIMEOUT, str(state.phone_timeout))
+        )
+
+    def _on_phone_concurrency_change(val: str):
+        state.phone_concurrency = clamp_range(int(val), PHONE_CONCURRENCY_RANGE)
+        asyncio.create_task(
+            _persist(STORAGE_PHONE_CONCURRENCY, str(state.phone_concurrency))
+        )
+
+    def _toggle_phone_loud(val: bool):
+        state.phone_allow_loud = bool(val)
+        asyncio.create_task(
+            _persist(STORAGE_PHONE_ALLOW_LOUD, "true" if val else "false")
+        )
+
+    def _on_phone_region(val: str):
+        state.phone_region = (val or "").strip().upper()
+        asyncio.create_task(_persist(STORAGE_PHONE_REGION, state.phone_region))
+
+    def _on_phone_categories_change(val: str):
+        items = [item.strip() for item in (val or "").split(",") if item.strip()]
+        state.phone_categories = items
+        asyncio.create_task(
+            _persist(STORAGE_PHONE_CATEGORIES, ",".join(items))
+        )
+
+    def _on_phone_modules_change(val: str):
+        items = [item.strip() for item in (val or "").split(",") if item.strip()]
+        state.phone_modules = items
+        asyncio.create_task(_persist(STORAGE_PHONE_MODULES, ",".join(items)))
 
     def _on_proxy_change(val: str):
         cleaned = val.strip()
@@ -1081,6 +1144,142 @@ def SettingsScreen(banner: Control | None = None) -> Control:
         ]
     )
 
+    phone_regions, phone_region_labels = _phone_region_choices()
+    phone_category_names: list[str] = []
+    phone_module_names: list[str] = []
+    phone_module_count = 0
+    try:
+        from services.job_registry import registry as phone_registry
+
+        phone_service = phone_registry.phone_service()
+        phone_module_count = phone_service.module_count()
+        phone_category_names = phone_service.categories()
+        phone_module_names = phone_service.module_names()
+    except Exception:
+        phone_module_count = 0
+    phone_card = _settings_card(
+        [
+            _setting_row(
+                ft.Icons.PUBLIC_ROUNDED,
+                "Default Phone Region",
+                "Used for numbers without a country code",
+                pill_dropdown(
+                    "Region",
+                    ft.Icons.PUBLIC_ROUNDED,
+                    phone_regions,
+                    state.phone_region or "",
+                    _on_phone_region,
+                    tooltip="Default ISO region for phone numbers",
+                    labels=phone_region_labels,
+                ),
+            ),
+            ft.Divider(
+                height=1,
+                color=ft.Colors.with_opacity(tokens.OPACITY_SUBTLE, ft.Colors.OUTLINE),
+            ),
+            ft.Container(
+                content=ft.TextField(
+                    text_input_action=ft.TextInputAction.DONE,
+                    value=",".join(getattr(state, "phone_categories", None) or []),
+                    hint_text=", ".join(phone_category_names) or "all categories",
+                    label="Scan Categories",
+                    helper=(
+                        "Comma-separated phonsint categories; empty = all"
+                    ),
+                    prefix_icon=ft.Icons.CATEGORY_ROUNDED,
+                    text_size=tokens.FONT_SM,
+                    content_padding=tokens.SPACE_SM,
+                    bgcolor=ft.Colors.SURFACE,
+                    filled=True,
+                    on_submit=lambda e: _on_phone_categories_change(e.control.value),
+                    on_blur=lambda e: _on_phone_categories_change(e.control.value),
+                ),
+                padding=ft.Padding(
+                    tokens.SPACE_LG, tokens.SPACE_MD, tokens.SPACE_LG, tokens.SPACE_MD
+                ),
+            ),
+            ft.Divider(
+                height=1,
+                color=ft.Colors.with_opacity(tokens.OPACITY_SUBTLE, ft.Colors.OUTLINE),
+            ),
+            ft.Container(
+                content=ft.TextField(
+                    text_input_action=ft.TextInputAction.DONE,
+                    value=",".join(getattr(state, "phone_modules", None) or []),
+                    hint_text=", ".join(phone_module_names) or "all modules",
+                    label="Only Modules",
+                    helper=(
+                        "Comma-separated validator names; empty = every installed check"
+                    ),
+                    prefix_icon=ft.Icons.EXTENSION_ROUNDED,
+                    text_size=tokens.FONT_SM,
+                    content_padding=tokens.SPACE_SM,
+                    bgcolor=ft.Colors.SURFACE,
+                    filled=True,
+                    on_submit=lambda e: _on_phone_modules_change(e.control.value),
+                    on_blur=lambda e: _on_phone_modules_change(e.control.value),
+                ),
+                padding=ft.Padding(
+                    tokens.SPACE_LG, tokens.SPACE_MD, tokens.SPACE_LG, tokens.SPACE_MD
+                ),
+            ),
+            ft.Divider(
+                height=1,
+                color=ft.Colors.with_opacity(tokens.OPACITY_SUBTLE, ft.Colors.OUTLINE),
+            ),
+            _setting_row(
+                ft.Icons.TIMER_OUTLINED,
+                "Phone Check Timeout",
+                f"Per-platform timeout for phonsint's {phone_module_count or 'all'} checks",
+                ft.Slider(
+                    value=float(getattr(state, "phone_timeout", 15)),
+                    min=PHONE_TIMEOUT_RANGE[0],
+                    max=PHONE_TIMEOUT_RANGE[1],
+                    divisions=5,
+                    label=f"{getattr(state, 'phone_timeout', 15)}s",
+                    active_color=AppColors.PRIMARY,
+                    on_change=lambda e: _on_phone_timeout_change(
+                        str(int(e.control.value))
+                    ),
+                ),
+            ),
+            ft.Divider(
+                height=1,
+                color=ft.Colors.with_opacity(tokens.OPACITY_SUBTLE, ft.Colors.OUTLINE),
+            ),
+            _setting_row(
+                ft.Icons.SPEED_ROUNDED,
+                "Phone Concurrency",
+                "Parallel phonsint platform checks",
+                ft.Slider(
+                    value=float(getattr(state, "phone_concurrency", 5)),
+                    min=PHONE_CONCURRENCY_RANGE[0],
+                    max=PHONE_CONCURRENCY_RANGE[1],
+                    divisions=4,
+                    label=f"{getattr(state, 'phone_concurrency', 5)}",
+                    active_color=AppColors.PRIMARY,
+                    on_change=lambda e: _on_phone_concurrency_change(
+                        str(int(e.control.value))
+                    ),
+                ),
+            ),
+            ft.Divider(
+                height=1,
+                color=ft.Colors.with_opacity(tokens.OPACITY_SUBTLE, ft.Colors.OUTLINE),
+            ),
+            _setting_row(
+                ft.Icons.CAMPAIGN_ROUNDED,
+                "Allow Loud Checks",
+                "Run validators that may alert the target. Current phonsint modules are silent; future loud modules are skipped by default.",
+                ft.Switch(
+                    value=bool(getattr(state, "phone_allow_loud", False)),
+                    on_change=lambda e: _toggle_phone_loud(e.control.value),
+                    active_color=ft.Colors.ERROR,
+                ),
+            ),
+        ]
+    )
+
     # Performance
     performance_card = _settings_card(
         [
@@ -1403,7 +1602,7 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                         ),
                         ft.Container(height=tokens.SPACE_XS),
                         ft.Text(
-                            "A UI for Maigret & holehe.\nUsername & Email OSINT made easy.",
+                            "A UI for Maigret, holehe & phonsint.\nUsername, Email & Phone OSINT made easy.",
                             size=tokens.FONT_SM,
                             color=ft.Colors.with_opacity(
                                 tokens.OPACITY_DIM, ft.Colors.ON_SURFACE
@@ -2004,6 +2203,8 @@ def SettingsScreen(banner: Control | None = None) -> Control:
             build_banner_ad(),
             SectionHeader("EMAIL INTELLIGENCE"),
             email_card,
+            SectionHeader("PHONE INTELLIGENCE (BETA)"),
+            phone_card,
             SectionHeader("NETWORK & PROXY"),
             network_card,
             SectionHeader("ENRICHMENT"),

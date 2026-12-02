@@ -35,11 +35,11 @@ _SLIDES = [
     {
         "icon": ft.Icons.ALTERNATE_EMAIL_ROUNDED,
         "color": AppColors.ACCENT,
-        "title": "Email OSINT\nMade Easy",
+        "title": "Email & Phone\nOSINT Made Easy",
         "body": (
-            "Switch to Email mode to check every platform at once. "
-            "Uncover masked recovery emails, phone hints, full names, "
-            "account creation dates, and more."
+            "Switch to Email mode to check every platform at once, or Phone "
+            "mode (beta) to validate a number and run phonsint's silent platform "
+            "checks. Uncover recovery hints, names, and more."
         ),
     },
     {

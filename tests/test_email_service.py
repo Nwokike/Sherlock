@@ -477,3 +477,53 @@ class TestEmailService:
         assert {row.name for row in progress.found} == {"bad", "good"}
         assert progress.rate_limited == []
         assert progress.checked_modules == 2
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"params": {"q": "SignupEmailForm_validateEmail_Query"}},
+        {"json": {"queryName": "SignupEmailForm_validateEmail_Query"}},
+        {
+            "params": {"q": "query"},
+            "data": {"email": "a@b.co"},
+        },
+    ],
+)
+def test_impersonate_wrapper_forwards_extra_request_kwargs(monkeypatch, extra):
+    """Quora/annaabi/gumroad/patreon/pornhub pass params/json."""
+    calls = []
+
+    class _FakeSession:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+        async def request(self, method, url, **kwargs):
+            calls.append((self.kwargs, method, url, kwargs))
+            return object()
+
+    import curl_cffi.requests
+
+    import services.email_service as email_service
+
+    monkeypatch.setattr(curl_cffi.requests, "AsyncSession", _FakeSession)
+
+    async def scenario():
+        return await email_service._imp.impersonate_request_async(
+            "https://example.test/graphql",
+            "POST",
+            **extra,
+        )
+
+    assert asyncio.run(scenario()) is not None
+    session_kwargs, method, url, request_kwargs = calls[0]
+    assert session_kwargs["impersonate"] == "chrome150"
+    assert (method, url) == ("POST", "https://example.test/graphql")
+    for key, value in extra.items():
+        assert request_kwargs[key] == value

@@ -8,7 +8,7 @@ import flet as ft
 from flet import Control
 
 from core import tokens
-from core.constants import MODE_EMAIL, MODE_USERNAME
+from core.constants import MODE_EMAIL, MODE_PHONE, MODE_USERNAME
 from core.theme import AppColors
 from state.app_state import AppStateCtx
 from state.controller_ctx import ControllerMethodsCtx
@@ -24,8 +24,15 @@ def ActiveScanBanner(
 ) -> Control:
     """Build a sticky floating notification banner indicating an active background scan."""
     is_email = search_mode == MODE_EMAIL
+    is_phone = search_mode == MODE_PHONE
     icon_type = (
-        ft.Icons.ALTERNATE_EMAIL_ROUNDED if is_email else ft.Icons.PERSON_SEARCH_ROUNDED
+        ft.Icons.PHONE_IPHONE_ROUNDED
+        if is_phone
+        else (
+            ft.Icons.ALTERNATE_EMAIL_ROUNDED
+            if is_email
+            else ft.Icons.PERSON_SEARCH_ROUNDED
+        )
     )
 
     pct = int(checked / max(total, 1) * 100) if total > 0 else 0
@@ -139,22 +146,36 @@ def ActiveScans() -> Control:
             state.email_current,
             lambda: getattr(state.email_progress, "email", ""),
         ),
+        (
+            MODE_PHONE,
+            state.phone_searching,
+            state.phone_progress,
+            state.phone_current,
+            lambda: getattr(state.phone_progress, "phone", ""),
+        ),
     )
     for mode, running, progress, target, target_of in specs:
         if not running or progress is None:
             continue
-        checked = getattr(progress, "checked_sites", 0) or getattr(
-            progress, "checked_modules", 0
+        checked = (
+            getattr(progress, "checked_sites", 0)
+            or getattr(progress, "checked_modules", 0)
+            or getattr(progress, "checked", 0)
         )
-        total = getattr(progress, "total_sites", 0) or getattr(
-            progress, "total_modules", 0
+        total = (
+            getattr(progress, "total_sites", 0)
+            or getattr(progress, "total_modules", 0)
+            or getattr(progress, "total", 0)
         )
 
         def _view(mode=mode):
             state.search_mode = mode
-            state.search_progress = (
-                state.email_progress if mode == MODE_EMAIL else state.username_progress
-            )
+            if mode == MODE_EMAIL:
+                state.search_progress = state.email_progress
+            elif mode == MODE_PHONE:
+                state.search_progress = state.phone_progress
+            else:
+                state.search_progress = state.username_progress
             controller.show_results()
 
         rows.append(

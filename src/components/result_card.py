@@ -1,4 +1,4 @@
-"""ResultCard — single result row for both username and email OSINT results.
+"""ResultCard — single result row for username, email and phone OSINT results.
 
 Supports rich profile previews:
 - Avatar image (from socid-extractor) or stylized status icon
@@ -34,6 +34,10 @@ def _status_icon_and_color(status: str) -> tuple[str, str]:
         return ft.Icons.SHIELD_ROUNDED, AppColors.WARNING
     elif status == "Unavailable":
         return ft.Icons.HIDE_SOURCE_ROUNDED, ft.Colors.with_opacity(
+            tokens.OPACITY_MUTED, ft.Colors.ON_SURFACE
+        )
+    elif status == "Skipped":
+        return ft.Icons.SKIP_NEXT_ROUNDED, ft.Colors.with_opacity(
             tokens.OPACITY_MUTED, ft.Colors.ON_SURFACE
         )
     else:

@@ -1,9 +1,12 @@
 """Comprehensive tests for Screen-by-Screen audit polish, engine synchronization, and modern UI controls."""
 
+import asyncio
+
+import flet as ft
 from flet.components.component import Component, Renderer
 
 from components.active_scan_banner import ActiveScans
-from core.constants import MODE_EMAIL, MODE_USERNAME
+from core.constants import MODE_EMAIL, MODE_PHONE, MODE_USERNAME
 from core.state import state
 from screens.history_screen import HistoryScreen
 from screens.home_screen import (
@@ -17,6 +20,12 @@ from screens.results_screen import ResultsScreen
 from screens.settings_screen import SettingsScreen
 from screens.sites_screen import SitesScreen
 from services.email_service import EmailSearchProgress
+from services.phone_service import (
+    PhoneMetadata,
+    PhoneResult,
+    PhoneSearchProgress,
+    build_metadata,
+)
 from services.sherlock_service import SearchProgress, SiteResult
 from state.app_state import AppStateCtx
 from state.controller_ctx import ControllerMethods, ControllerMethodsCtx
@@ -357,9 +366,9 @@ def test_zero_platform_counts_read_naturally():
     assert "Every Networks" not in _features_username(0)[0]["title"]
 
 
-def test_home_header_names_the_dual_mode():
+def test_home_header_names_the_three_modes():
     texts = _extract_texts(_mount_screen(lambda: HomeScreen()))
-    assert "Username & Email OSINT" in texts
+    assert "Username, Email & Phone OSINT" in texts
 
 
 def test_email_results_still_offer_export():
@@ -383,6 +392,160 @@ def test_email_results_still_offer_export():
     finally:
         state.search_mode = MODE_USERNAME
         state.search_progress = None
+
+
+def test_home_phone_mode_has_phone_workflow():
+    state.search_mode = MODE_PHONE
+    state.phone_region = "NG"
+    state.phone_timeout = 15
+    state.phone_concurrency = 5
+    state.phone_allow_loud = False
+    nodes = _mount_screen(lambda: HomeScreen())
+    texts = _extract_texts(nodes)
+    joined = "\n".join(texts)
+    assert "Phone Beta" in joined
+    assert "Type a phone number with country code" in joined
+    assert "Scan Phone" in joined
+
+    # The chips under the search bar are options, not marketing copy.
+    chip_labels = [
+        node.label.value
+        for node in nodes
+        if isinstance(node, ft.Chip) and isinstance(node.label, ft.Text)
+    ]
+    assert "Category: All" in chip_labels
+    assert "Modules: All" in chip_labels
+    assert "15s Timeout" in chip_labels
+    assert "Concurrency: 5" in chip_labels
+    assert "Loud checks: OFF" in chip_labels
+    assert "phonsint checks" not in chip_labels
+    assert "Silent by default" not in chip_labels
+
+
+def test_phone_settings_expose_every_phonsint_option():
+    state.search_mode = MODE_PHONE
+    nodes = _mount_screen(lambda: SettingsScreen())
+    texts = _extract_texts(nodes)
+    joined = "\n".join(texts)
+    assert "PHONE INTELLIGENCE (BETA)" in joined
+    assert "Default Phone Region" in joined
+    assert "Phone Check Timeout" in joined
+    assert "Phone Concurrency" in joined
+    assert "Allow Loud Checks" in joined
+    field_labels = [
+        node.label
+        for node in nodes
+        if isinstance(node, ft.TextField) and node.label
+    ]
+    assert "Scan Categories" in field_labels
+    assert "Only Modules" in field_labels
+
+
+def test_phone_quick_scope_chips_replace_each_other():
+    state.search_mode = MODE_PHONE
+    state.phone_categories = []
+    state.phone_modules = []
+    nodes = _mount_screen(lambda: HomeScreen())
+    chips = {
+        node.label.value: node
+        for node in nodes
+        if isinstance(node, ft.Chip) and isinstance(node.label, ft.Text)
+    }
+
+    async def scenario():
+        chips["Category: All"].on_select(None)
+        assert state.phone_categories == ["AUTH"]
+        assert state.phone_modules == []
+
+        chips["Modules: All"].on_select(None)
+        assert state.phone_modules == ["amazon"]
+        assert state.phone_categories == []
+        await asyncio.sleep(0)
+
+    asyncio.run(scenario())
+
+
+def test_phone_results_render_all_statuses():
+    metadata = PhoneMetadata(
+        raw_input="+2348031234567",
+        e164="+2348031234567",
+        valid=True,
+        possible=True,
+        region_code="NG",
+        region_name="Nigeria",
+        country_code=234,
+        national_number=8031234567,
+        carrier="MTN",
+        timezones=("Africa/Lagos",),
+        number_type="mobile",
+        national="0803 123 4567",
+        international="+234 803 123 4567",
+        rfc3966="tel:+234-803-123-4567",
+        national_destination_code="803",
+        subscriber_number="1234567",
+        is_mobile=True,
+    )
+    progress = PhoneSearchProgress("+2348031234567", "NG")
+    progress.metadata = metadata
+    progress.total = 4
+    progress.checked = 4
+    progress.is_running = False
+    progress.results = [
+        PhoneResult("Facebook", "Social", "Claimed", metadata.e164),
+        PhoneResult("Amazon", "Shopping", "Available", metadata.e164),
+        PhoneResult("Instagram", "Social", "Error", metadata.e164, reason="blocked"),
+        PhoneResult("Zoho", "Crm", "Skipped", metadata.e164, reason="loud"),
+    ]
+    state.search_mode = MODE_PHONE
+    state.phone_current = metadata.e164
+    state.phone_progress = progress
+    state.search_progress = progress
+    state.phone_searching = False
+    state.is_searching = False
+
+    texts = _extract_texts(_mount_screen(lambda: ResultsScreen()))
+    joined = "\n".join(texts)
+    assert "+2348031234567" in joined
+    assert "Registered" in joined
+    assert "Not Registered" in joined
+    assert "Skipped" in joined
+    assert "Facebook" in joined
+
+
+def test_active_scans_stacks_phone_banner():
+    state.search_mode = MODE_PHONE
+    state.phone_searching = True
+    state.is_searching = True
+    state.phone_current = "+2348031234567"
+    progress = PhoneSearchProgress("+2348031234567", "NG")
+    progress.total = 5
+    progress.checked = 2
+    state.phone_progress = progress
+    texts = _extract_texts(_mount_screen(lambda: ActiveScans()))
+    assert any("+2348031234567" in text for text in texts)
+
+
+def test_phone_details_use_a_phone_dossier(fake_page):
+    from components.profile_detail_dialog import show_profile_detail_dialog
+
+    metadata = build_metadata("+2348031234567")
+    show_profile_detail_dialog(
+        page=fake_page,
+        site_name="Facebook",
+        status="Claimed",
+        mode="phone",
+        target_query=metadata.e164,
+        url_main="https://www.facebook.com",
+        others={"category": "Social", "media": {}, "reason": "", "name": "Ada"},
+        phone_metadata=metadata,
+    )
+
+    assert fake_page._dialogs
+    dialog = fake_page._dialogs[0]
+    assert dialog.title.value == "Phone Check Dossier"
+    hero = dialog.content.content.controls[0]
+    assert hero.controls[-1].content.value == "Registered"
+    assert hero.controls[1].controls[0].controls[0].value == "Ada"
 
 
 def test_settings_ai_card_is_live_router_and_all_tiers():

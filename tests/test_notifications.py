@@ -52,6 +52,17 @@ def test_ai_intent_sets_the_pending_result():
     assert ns.parse_intent(ns.intent_for("ai", "alice")) == ("ai", "alice")
 
 
+def test_phone_intent_sets_phone_mode_and_slot():
+    state.phone_current = ""
+    state.phone_progress = SimpleNamespace(phone="+2348031234567")
+    state.search_mode = "email"
+    ns.center.on_tap(ns.intent_for("phone", "+2348031234567"))
+    assert state.search_mode == "phone"
+    assert state.phone_current == "+2348031234567"
+    assert state.search_progress is state.phone_progress
+    assert state.pending_view == "results"
+
+
 def test_center_tap_sets_results_intent():
     state.pending_view = None
     state.ui_intent_version = 0
@@ -285,6 +296,56 @@ def test_static_summary_waits_for_an_inflight_sync():
         fake.events.clear()
         await ns.center._sync_notifications()
         assert "update-start" not in fake.events
+
+    asyncio.run(scenario())
+
+
+def test_notification_cancel_clears_only_that_jobs_descriptor(monkeypatch):
+    calls = []
+
+    async def _fake_clear(mode=None):
+        calls.append(mode)
+
+    monkeypatch.setattr(ns, "_clear_job_descriptor", _fake_clear)
+
+    async def scenario():
+        ns.center._service = None
+        registry.begin("username", "alice", object())
+        registry.begin("phone", "+2348031234567", object())
+        ns.center.on_action(
+            "cancel", ns.intent_for("phone", "+2348031234567")
+        )
+        await asyncio.sleep(0)
+        assert calls == ["phone"]
+
+    asyncio.run(scenario())
+
+
+def test_three_jobs_cancel_the_finished_modes_progress_row():
+    async def scenario():
+        fake = _FakeService()
+        ns.center._service = fake
+        registry.begin("username", "alice", object())
+        registry.begin("email", "a@b.co", object())
+        registry.begin("phone", "+2348031234567", object())
+        await ns.center._sync_notifications()
+        assert {row[0] for row in fake.progress} == {
+            "username",
+            "email",
+            "phone",
+        }
+        fake.progress.clear()
+
+        registry.finish("phone")
+        await ns.center.finish(
+            "phone",
+            "+2348031234567",
+            ok=True,
+            title="done",
+            body="done",
+        )
+        assert "phone" in fake.cancelled_progress
+        assert {row[0] for row in fake.progress} == {"username", "email"}
 
     asyncio.run(scenario())
 

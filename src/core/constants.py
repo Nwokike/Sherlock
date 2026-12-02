@@ -1,8 +1,8 @@
 """Application-wide constants."""
 
 APP_NAME = "Sherlock"
-APP_VERSION = "2.3.1"
-APP_BUILD_NUMBER = 14
+APP_VERSION = "2.4.0"
+APP_BUILD_NUMBER = 15
 
 # ── Update & Distribution URLs ─────────────────────────────────────────
 UPDATE_CONFIG_URL = (
@@ -80,10 +80,18 @@ STORAGE_AUTO_DISABLE = "sherlock_auto_disable"
 # read once so an existing selection survives the 2.3.0 upgrade.
 STORAGE_AI_MODEL = "sherlock_ai_model"
 LEGACY_STORAGE_AI_MODEL = "sherlock_openai_model"
+# Phone mode (phonsint).
+STORAGE_PHONE_REGION = "sherlock_phone_region"
+STORAGE_PHONE_TIMEOUT = "sherlock_phone_timeout"
+STORAGE_PHONE_CONCURRENCY = "sherlock_phone_concurrency"
+STORAGE_PHONE_ALLOW_LOUD = "sherlock_phone_allow_loud"
+STORAGE_PHONE_CATEGORIES = "sherlock_phone_categories"
+STORAGE_PHONE_MODULES = "sherlock_phone_modules"
 
 # ── Search modes ──────────────────────────────────────────────────────
 MODE_USERNAME = "username"
 MODE_EMAIL = "email"
+MODE_PHONE = "phone"
 
 # ── Scan depth options ────────────────────────────────────────────────
 # One source of truth for the depth UI. `None` means the whole loaded
@@ -110,6 +118,8 @@ def depth_limit(depth: str) -> int | None:
 # ── Numeric control ranges (one source of truth for UI + load clamping) ──
 EMAIL_TIMEOUT_RANGE = (5, 30)
 EMAIL_CONCURRENCY_RANGE = (4, 30)
+PHONE_TIMEOUT_RANGE = (5, 30)
+PHONE_CONCURRENCY_RANGE = (1, 5)
 REQUEST_TIMEOUT_RANGE = (5, 60)
 MAX_CONNECTIONS_RANGE = (10, 100)
 
@@ -117,6 +127,7 @@ MAX_CONNECTIONS_RANGE = (10, 100)
 # `auto` follows the device class; the others are explicit curl_cffi targets.
 EMAIL_FINGERPRINTS: tuple[tuple[str, str], ...] = (
     ("auto", "Auto (device class)"),
+    ("chrome150", "Chrome 150"),
     ("chrome131", "Chrome 131"),
     ("chrome131_android", "Chrome 131 Android"),
     ("chrome120", "Chrome 120 (upstream)"),
@@ -137,6 +148,10 @@ ERR_NETWORK = "Network error. Check your connection."
 ERR_GENERIC = "Something went wrong. Please try again."
 ERR_OPEN_URL = "Couldn't open link — try again."
 ERR_INVALID_EMAIL = "Please enter a valid email address."
+ERR_INVALID_PHONE = (
+    "Please enter a valid phone number with country code, or choose the "
+    "matching region."
+)
 
 # ── Connectivity messages ─────────────────────────────────────────────
 MSG_OFFLINE = (

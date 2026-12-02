@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  Dual-mode OSINT — hunt usernames across a live 11,000+ network database and emails across 180+ platforms simultaneously
+  Three-mode OSINT — hunt usernames across a live 11,000+ network database, emails across 180+ platforms, and phone numbers through offline numbering metadata plus phonsint's silent checks
 </p>
 
 <p align="center">
@@ -42,7 +42,8 @@
 | :--- | :--- |
 | **11,000+ Username Networks (live)** | Username OSINT via the Maigret engine — GitHub, Instagram, Discord, Telegram, SoundCloud, and thousands more across international, regional, and specialized networks. The app shows the exact live database count, which grows when you update the database. Recursive search expands from discovered IDs. |
 | **180+ Email Platforms** | Email OSINT via `holehe` — registration checks with masked recovery email + phone hints and honest Unavailable/Rate-Limited separation. |
-| **TLS Profile Email Checks** | curl-cffi profiles (Chrome 131 / Android / 120) for holehe-v2's 18 impersonation-backed validators; the other 163 use plain HTTP (mostly HTTP/1.1). |
+| **Phone Intelligence (Beta)** | Offline `phonenumbers` metadata (E.164, region, carrier allocation, timezone, line type) plus every installed `phonsint` validator — social, auth, shopping, and CRM registration checks with masked recovery email, display name, avatar, and regional datacenter hints. |
+| **TLS Profile Email Checks** | curl-cffi profiles (Chrome 150 desktop / Chrome 131 Android / Chrome 120) for holehe-v2's 18 impersonation-backed validators; the other 163 use plain HTTP (mostly HTTP/1.1). |
 | **Profile Enrichment** | `socid-extractor` (272 schemes) — avatar, bio, followers, location, company, verified, personal links. Basic (fast) / Full (API mutations) modes. |
 | **Intelligence Dossiers** | Gold PDF Dossier, XMind Mind Map (.xmind), Identity Network Analysis, JSON, CSV, and TXT exports — all generated on-device. |
 | **AI Analysis Export** | Optional narrative investigation summary produced through the built-in LM Router and saved as Markdown — no API key and no cloud account. The report is sent to the model you select. |
@@ -104,7 +105,7 @@
 ## Features
 
 - **Gold-Branded Design System** — Solarized Light (Pure White) and Monokai themes aligned to the bronze-gold detective logo. `ScrollbarTheme` / `ChipTheme` / `TabBarTheme` / `CardTheme` / `PageTransitionsTheme` unified in `AppTheme`.
-- **Dual-Mode OSINT** — Username (Maigret, live 11,000+ networks) + Email (holehe-v2) with material `SegmentedButton` pill and type-ahead `SearchBar`.
+- **Three-Mode OSINT (Phone Beta)** — Username (Maigret, live 11,000+ networks), Email (holehe-v2), and Phone (phonenumbers + every installed phonsint validator) with a material `SegmentedButton` pill and type-ahead `SearchBar`. Phone mode exposes region, category, module, timeout, concurrency, and loud-check options.
 - **Profile Enrichment** — `socid-extractor` post-scan enrichment: avatar guard (`https` only), bio, followers, location, company, verified badge, personal link — Basic/Full modes via `mutate_url` API schemes.
 - **Live Text-Search Filters** — Instantly filter thousands of results as the scanner runs. `ListView(build_controls_on_demand=True)` virtualization + `SelectionArea` long-press. Results sort A–Z by platform.
 - **Tap-to-Open + Share + Haptic** — Tap result → browser; copy/share via `Clipboard` + `Share`; `HapticFeedback` on search/copy/share.
@@ -130,8 +131,8 @@
 | Layer | Technology | Purpose |
 | :--- | :--- | :--- |
 | **Frontend** | Flet 1.1.4 (Flutter 3.47) on Python 3.14 | Cross-platform UI — `SegmentedButton`, `Chip`, `Banner`, `BottomSheet`, `Dismissible`, `Markdown` + services (`HapticFeedback`, `Share`, `Connectivity`) |
-| **Scan Core** | `maigret 0.6.7` (live 11,000+ sites) + `holehe-v2 1.0.3` (181 validators) | Username + Email OSINT on isolated worker threads with private event loops |
-| **Email TLS** | `curl-cffi 0.16.3` (Chrome 131 / Android / 120 profiles) | TLS profile for the 18 impersonation-backed holehe-v2 checks |
+| **Scan Core** | `maigret 0.6.7` (live 11,000+ sites) + `holehe-v2 1.0.3` (181 validators) + `phonenumbers 9.0.44` / `phonsint 0.1.0` | Username, Email, and Phone OSINT on isolated worker threads with private event loops |
+| **Email TLS** | `curl-cffi 0.16.3` (Chrome 150 / Android 131 / 120 profiles) | TLS profile for the 18 impersonation-backed holehe-v2 checks |
 | **Enrichment** | `socid-extractor 0.1.2` (272 schemes) | Post-scan avatar/bio/metrics via `batch_enrich` (Basic/Full `use_mutations`) |
 | **Reports** | `reportlab` + `xmind` + `networkx` | Gold PDF dossiers, XMind mind maps, identity network analytics |
 | **Ads** | `flet-ads 1.1.4` | `BannerAd 320×50` + `InterstitialAd` (every search, preload rotation) + UMP `ConsentManager` |
@@ -174,6 +175,7 @@ To optimize execution speed, tune the sliders in Settings:
 | **Top 500** | 500 ranked networks | **~30 Seconds** | Quick broad sweep of the biggest platforms |
 | **Top 1,000** | 1,000 ranked networks | **~1–2 Minutes** | Balanced coverage and speed |
 | **Email (holehe-v2)** | 181 validators | **10–30 s** | Use concurrency Slider 4–30; higher = faster but more rate-limits |
+| **Phone (phonsint)** | Every installed phone validator | **10–30 s** | Silent checks; tune timeout/concurrency and scope to categories or modules |
 | **Full Sweep** | Full live database | **4–8 Minutes** | Deep exhaustive OSINT reports and full footprint audits |
 
 ---

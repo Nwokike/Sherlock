@@ -31,15 +31,19 @@ from core.constants import (
     EMAIL_TIMEOUT_RANGE,
     ERR_GENERIC,
     ERR_INVALID_EMAIL,
+    ERR_INVALID_PHONE,
     ERR_NETWORK,
     KIRI_CATALOG_REFRESH_S,
     LEGACY_STORAGE_AI_MODEL,
     MAX_CONNECTIONS_RANGE,
     MODE_EMAIL,
+    MODE_PHONE,
     MODE_USERNAME,
     MSG_OFFLINE,
     MSG_ONLINE,
     MSG_SEARCH_OFFLINE,
+    PHONE_CONCURRENCY_RANGE,
+    PHONE_TIMEOUT_RANGE,
     REQUEST_TIMEOUT_RANGE,
     STORAGE_ACTIVE_JOB,
     STORAGE_AI_MODEL,
@@ -72,6 +76,12 @@ from core.constants import (
     STORAGE_NSFW,
     STORAGE_ONBOARDING_DONE,
     STORAGE_PERMUTE,
+    STORAGE_PHONE_ALLOW_LOUD,
+    STORAGE_PHONE_CATEGORIES,
+    STORAGE_PHONE_CONCURRENCY,
+    STORAGE_PHONE_MODULES,
+    STORAGE_PHONE_REGION,
+    STORAGE_PHONE_TIMEOUT,
     STORAGE_PROXY_URL,
     STORAGE_RECURSIVE_SEARCH,
     STORAGE_RETRIES,
@@ -92,6 +102,12 @@ from services.email_service import EmailResult, EmailSearchProgress, EmailServic
 from services.enrich_service import EnrichService
 from services.job_registry import registry
 from services.notification_service import NotificationService, center
+from services.phone_service import (
+    PhoneMetadata,
+    PhoneResult,
+    PhoneSearchProgress,
+    PhoneService,
+)
 from services.sherlock_service import SearchProgress, SherlockService, SiteResult
 from services.storage_service import StorageService, get_storage
 from services.ui_binding import binding
@@ -153,6 +169,7 @@ class AppController:
         self.ad_service: AdService | None = None
         self.sherlock_service: SherlockService | None = None
         self.email_service: EmailService | None = None
+        self.phone_service: PhoneService | None = None
         self.enrich_service: EnrichService | None = None
         self.update_service: UpdateService | None = None
         self.connectivity: ft.Connectivity | None = None
@@ -179,6 +196,7 @@ class AppController:
         # the same mode is rejected while that mode's task is still live.
         self._username_task: asyncio.Task | None = None
         self._email_task: asyncio.Task | None = None
+        self._phone_task: asyncio.Task | None = None
         # Coalesced progress bridge throttling, one latest snapshot per mode.
         self._last_progress_emit: float = 0.0
         self._pending_progress: dict[str, Any] = {}
@@ -208,9 +226,11 @@ class AppController:
     # --- Lifecycle ----------------------------------------------------
 
     def _sync_search_flag(self) -> None:
-        """`is_searching` is the OR of the two independent mode flags."""
+        """`is_searching` is the OR of the three independent mode flags."""
         state.is_searching = bool(
-            state.username_searching or state.email_searching
+            state.username_searching
+            or state.email_searching
+            or state.phone_searching
         )
         binding.notify()
 
@@ -257,6 +277,21 @@ class AppController:
         self._sync_search_flag()
         logger.info("KILL %s → email scan stopped", reason)
 
+    def _kill_phone_activity(self, reason: str) -> None:
+        """Stop only the phone engine, leaving the other scans alone."""
+        current = self._current_task()
+        if not registry.cancel(MODE_PHONE) and hasattr(self.phone_service, "cancel"):
+            self.phone_service.cancel()
+        if (
+            self._phone_task
+            and self._phone_task is not current
+            and not self._phone_task.done()
+        ):
+            self._phone_task.cancel()
+        state.phone_searching = False
+        self._sync_search_flag()
+        logger.info("KILL %s → phone scan stopped", reason)
+
     def _kill_all_activity(self, reason: str) -> None:
         """Instantly kill every running search activity.
 
@@ -269,10 +304,12 @@ class AppController:
             self._render_flush_task = None
         self._kill_username_activity(reason)
         self._kill_email_activity(reason)
+        self._kill_phone_activity(reason)
         state.is_searching = False
         state.username_searching = False
         state.email_searching = False
-        for mode in (MODE_USERNAME, MODE_EMAIL):
+        state.phone_searching = False
+        for mode in (MODE_USERNAME, MODE_EMAIL, MODE_PHONE):
             try:
                 asyncio.create_task(center.cancelled(mode))
             except Exception:
@@ -303,13 +340,14 @@ class AppController:
         active = [
             job
             for job in registry.active()
-            if job.mode in (MODE_USERNAME, MODE_EMAIL)
+            if job.mode in (MODE_USERNAME, MODE_EMAIL, MODE_PHONE)
         ]
         if not active:
             return
         live_modes = {job.mode for job in active}
         state.username_searching = MODE_USERNAME in live_modes
         state.email_searching = MODE_EMAIL in live_modes
+        state.phone_searching = MODE_PHONE in live_modes
         state.is_searching = True
         if len(active) > 1:
             # Two scans are live: the dashboard banners show both and let the
@@ -324,7 +362,13 @@ class AppController:
             state.results_filter = ""
             state.filter_reset_version += 1
         progress = (
-            state.email_progress if mode == MODE_EMAIL else state.username_progress
+            state.email_progress
+            if mode == MODE_EMAIL
+            else (
+                state.phone_progress
+                if mode == MODE_PHONE
+                else state.username_progress
+            )
         )
         if progress is None:
             # The job exists but has not published its first snapshot yet.
@@ -337,6 +381,8 @@ class AppController:
         task = asyncio.current_task()
         if mode == MODE_EMAIL:
             self._email_task = task
+        elif mode == MODE_PHONE:
+            self._phone_task = task
         else:
             self._username_task = task
         registry.attach_task(mode, task)
@@ -432,6 +478,7 @@ class AppController:
         # and cancel a scan started by the previous page.
         self.sherlock_service = registry.sherlock_service()
         self.email_service = registry.email_service()
+        self.phone_service = registry.phone_service()
         self.enrich_service = registry.enrich_service()
         self.update_service = UpdateService()
 
@@ -475,6 +522,8 @@ class AppController:
             cancel_search=self.cancel_search,
             start_email_search=self.start_email_search,
             cancel_email_search=self.cancel_email_search,
+            start_phone_search=self.start_phone_search,
+            cancel_phone_search=self.cancel_phone_search,
             save_selected_sites=self.save_selected_sites,
             check_for_updates=self.check_for_updates,
             open_update_dialog=self.open_update_dialog,
@@ -652,7 +701,7 @@ class AppController:
 
             # Email mode settings
             search_mode_raw = await self.storage.get(STORAGE_SEARCH_MODE)
-            if search_mode_raw in (MODE_USERNAME, MODE_EMAIL):
+            if search_mode_raw in (MODE_USERNAME, MODE_EMAIL, MODE_PHONE):
                 state.search_mode = search_mode_raw
 
             email_timeout_raw = await self.storage.get(STORAGE_EMAIL_TIMEOUT)
@@ -685,6 +734,31 @@ class AppController:
             no_pw_raw = await self.storage.get(STORAGE_NO_PASSWORD_RECOVERY)
             if no_pw_raw is not None:
                 state.no_password_recovery = no_pw_raw == "true"
+
+            phone_region_raw = await self.storage.get(STORAGE_PHONE_REGION)
+            if phone_region_raw:
+                state.phone_region = phone_region_raw
+            phone_timeout_raw = await self.storage.get(STORAGE_PHONE_TIMEOUT)
+            if phone_timeout_raw:
+                state.phone_timeout = _clamped_setting(
+                    phone_timeout_raw, state.phone_timeout, PHONE_TIMEOUT_RANGE
+                )
+            phone_concurrency_raw = await self.storage.get(STORAGE_PHONE_CONCURRENCY)
+            if phone_concurrency_raw:
+                state.phone_concurrency = _clamped_setting(
+                    phone_concurrency_raw,
+                    state.phone_concurrency,
+                    PHONE_CONCURRENCY_RANGE,
+                )
+            phone_loud_raw = await self.storage.get(STORAGE_PHONE_ALLOW_LOUD)
+            if phone_loud_raw is not None:
+                state.phone_allow_loud = phone_loud_raw == "true"
+            state.phone_categories = self._split_tags(
+                await self.storage.get(STORAGE_PHONE_CATEGORIES)
+            )
+            state.phone_modules = self._split_tags(
+                await self.storage.get(STORAGE_PHONE_MODULES)
+            )
 
             scan_depth_raw = await self.storage.get(STORAGE_SCAN_DEPTH)
             from core.constants import SCAN_DEPTH_VALUES
@@ -781,7 +855,7 @@ class AppController:
             # Per-mode descriptors with no live process-global job mean the
             # process died mid-scan. Never present them as live progress.
             interrupted: list[tuple[str, str]] = []
-            for mode in (MODE_USERNAME, MODE_EMAIL):
+            for mode in (MODE_USERNAME, MODE_EMAIL, MODE_PHONE):
                 key = self._active_job_key(mode)
                 active_raw = await self.storage.get(key)
                 if not active_raw:
@@ -846,7 +920,11 @@ class AppController:
     async def _clear_active_job(self, mode: str | None = None) -> None:
         if not self.storage:
             return
-        modes = (mode,) if mode else (MODE_USERNAME, MODE_EMAIL)
+        modes = (
+            (mode,)
+            if mode
+            else (MODE_USERNAME, MODE_EMAIL, MODE_PHONE)
+        )
         for item in modes:
             try:
                 await self.storage.delete(self._active_job_key(item))
@@ -1156,11 +1234,12 @@ class AppController:
         if not self._main_loop:
             logger.warning("No main loop captured; progress tick dropped")
             return
-        key = (
-            MODE_EMAIL
-            if hasattr(progress, "checked_modules")
-            else MODE_USERNAME
-        )
+        if hasattr(progress, "checked_modules"):
+            key = MODE_EMAIL
+        elif hasattr(progress, "results") and hasattr(progress, "phone"):
+            key = MODE_PHONE
+        else:
+            key = MODE_USERNAME
         self._pending_progress[key] = progress
         if self._progress_emit_scheduled:
             return
@@ -1199,6 +1278,31 @@ class AppController:
         when the user is looking at that mode. NOTE: does NOT bump
         progress_version — the render flusher owns that during a scan.
         """
+        is_phone_progress = hasattr(progress, "results") and hasattr(
+            progress, "phone"
+        )
+        if is_phone_progress:
+            if (
+                progress is not state.phone_progress
+                or getattr(progress, "phone", "") != state.phone_current
+            ):
+                logger.debug("Dropping stale phone progress tick — superseded scan")
+                return
+            state.phone_progress = progress
+            if state.search_mode == MODE_PHONE and state.search_progress is not progress:
+                state.search_progress = progress
+            registered = sum(
+                1 for result in progress.results if result.status == "Claimed"
+            )
+            center.job_progress(
+                MODE_PHONE,
+                state.phone_current,
+                progress.checked,
+                progress.total,
+                registered,
+            )
+            return
+
         is_email_progress = hasattr(progress, "checked_modules")
         if is_email_progress and self._focused_email_scan:
             # The focused re-check keeps the previous full result list on
@@ -1641,6 +1745,198 @@ class AppController:
         except Exception:
             pass
 
+    async def start_phone_search(
+        self, phone: str, *, region: str | None = None
+    ) -> None:
+        """Run every phonsint validator for a phone number."""
+        if not self.phone_service or not self.phone_service.is_available:
+            self._show_snack("Phone search is not available in this build.")
+            return
+
+        raw = phone.strip()
+        if not raw:
+            return
+        selected_region = (region or state.phone_region or "").strip().upper()
+        from services.phone_service import normalize_phone
+
+        try:
+            target_clean = normalize_phone(raw, selected_region or None)
+        except ValueError as exc:
+            self._show_snack(str(exc), duration=8000)
+            return
+        except RuntimeError as exc:
+            self._show_snack(str(exc), duration=8000)
+            return
+
+        if (
+            state.phone_searching
+            and state.phone_current.strip() == target_clean
+        ):
+            logger.info("Re-attaching to ongoing phone search for %r", target_clean)
+            state.search_mode = MODE_PHONE
+            state.search_progress = state.phone_progress
+            if self._controller_methods and self._controller_methods.show_results:
+                self._controller_methods.show_results()
+            return
+
+        if state.phone_searching:
+            logger.info("Phone search blocked: another phone scan is live")
+            state.search_mode = MODE_PHONE
+            state.search_progress = state.phone_progress
+            self._show_snack(
+                "A phone scan is already running. Cancel it or wait for it "
+                "to finish before starting another.",
+                duration=8000,
+            )
+            if self._controller_methods and self._controller_methods.show_results:
+                self._controller_methods.show_results()
+            return
+
+        if not state.is_online:
+            logger.info("Phone search blocked: device offline")
+            self._show_snack(MSG_SEARCH_OFFLINE, duration=10000)
+            return
+
+        if self.notifications is not None and not await center.ensure_permission():
+            self._show_snack(
+                "Notifications are off — you won't see progress or Cancel "
+                "outside the app. Enable them in Settings → Scan Notifications.",
+                duration=10000,
+            )
+
+        self._kill_phone_activity(f"phone-search[{target_clean}]")
+        if registry.begin(MODE_PHONE, target_clean, self.phone_service) is None:
+            state.search_mode = MODE_PHONE
+            state.search_progress = state.phone_progress
+            self._show_snack(
+                "A phone scan is already running. Cancel it or wait for it "
+                "to finish before starting another.",
+                duration=8000,
+            )
+            if self._controller_methods and self._controller_methods.show_results:
+                self._controller_methods.show_results()
+            return
+        self._register_search_task(MODE_PHONE)
+
+        state.scan_generation += 1
+        state.phone_current = target_clean
+        state.phone_region = selected_region
+        state.phone_searching = True
+        self._sync_search_flag()
+        state.search_error = None
+        progress = PhoneSearchProgress(target_clean, selected_region or None)
+        state.phone_progress = progress
+        if state.search_mode == MODE_PHONE:
+            state.search_progress = progress
+        binding.notify()
+        center.job_started(MODE_PHONE, target_clean)
+        await self._persist_active_job(MODE_PHONE, target_clean)
+        logger.info("WATCHDOG: phone search START %r", target_clean)
+
+        if self.ad_service:
+            try:
+                await self.ad_service.show_interstitial()
+            except Exception as exc:
+                logger.warning("Interstitial show failed: %s", exc)
+
+        try:
+            result = await self.phone_service.search(
+                target_clean,
+                region=selected_region or None,
+                progress=progress,
+                on_progress=self._progress_from_thread,
+                timeout=float(getattr(state, "phone_timeout", 15)),
+                concurrency=int(getattr(state, "phone_concurrency", 5)),
+                allow_loud=bool(getattr(state, "phone_allow_loud", False)),
+                proxy=getattr(state, "proxy_url", "") or "",
+                categories=list(getattr(state, "phone_categories", None) or []),
+                modules=list(getattr(state, "phone_modules", None) or []),
+            )
+            if result.is_cancelled or state.phone_current != target_clean:
+                logger.info(
+                    "WATCHDOG: phone search %r cancelled/superseded — ignoring results",
+                    target_clean,
+                )
+                state.phone_searching = False
+                self._sync_search_flag()
+                progress.is_running = False
+                binding.notify()
+                registry.finish(MODE_PHONE)
+                await self._clear_active_job(MODE_PHONE)
+                return
+
+            state.phone_searching = False
+            self._sync_search_flag()
+            state.phone_progress = result
+            registered = sum(
+                1 for item in result.results if item.status == "Claimed"
+            )
+            await self._save_to_history(
+                target_clean,
+                registered,
+                result.total,
+                mode=MODE_PHONE,
+            )
+            await self._apply_progress(result)
+            binding.notify()
+            registry.finish(MODE_PHONE)
+            await self._clear_active_job(MODE_PHONE)
+            await center.finish(
+                MODE_PHONE,
+                target_clean,
+                ok=True,
+                title="Phone scan complete",
+                body=f"{registered} registered · {result.total} checks",
+            )
+        except asyncio.CancelledError:
+            logger.info("WATCHDOG: phone search %r killed mid-flight", target_clean)
+            raise
+        except Exception as exc:
+            logger.exception("Phone search failed")
+            if state.phone_current == target_clean:
+                state.phone_searching = False
+                self._sync_search_flag()
+                progress.is_running = False
+                state.search_error = str(exc)
+                message = str(exc)
+                lowered = message.lower()
+                if "validators" in lowered or "selected scope" in lowered:
+                    snack = message
+                elif "valid" in lowered:
+                    snack = ERR_INVALID_PHONE
+                else:
+                    snack = ERR_GENERIC
+                self._show_snack(snack)
+                binding.notify()
+                registry.finish(MODE_PHONE)
+                await self._clear_active_job(MODE_PHONE)
+                await center.finish(
+                    MODE_PHONE,
+                    target_clean,
+                    ok=False,
+                    title="Phone scan failed",
+                    body=str(exc)[:300],
+                )
+
+    def cancel_phone_search(self) -> None:
+        """Cancel the phone scan, leaving username/email scans untouched."""
+        logger.info("CANCEL requested by user (phone mode)")
+        self._kill_phone_activity("user-cancel[phone]")
+        target = state.phone_progress
+        if target:
+            target.is_running = False
+            target.is_cancelled = True
+        binding.notify()
+        try:
+            asyncio.create_task(center.cancelled(MODE_PHONE))
+            asyncio.create_task(self._clear_active_job(MODE_PHONE))
+        except Exception:
+            pass
+        try:
+            self.page.update()
+        except Exception:
+            pass
+
     async def save_selected_sites(self, sites: list[str]) -> None:
         """Persist the network-selection scope and update observable state.
 
@@ -1684,7 +1980,14 @@ class AppController:
         elif mode == MODE_EMAIL and state.email_searching:
             self._kill_email_activity(f"open-cached-result[{query}]")
             self._after_cached_kill(MODE_EMAIL)
-        if not (state.username_searching or state.email_searching):
+        elif mode == MODE_PHONE and state.phone_searching:
+            self._kill_phone_activity(f"open-cached-result[{query}]")
+            self._after_cached_kill(MODE_PHONE)
+        if not (
+            state.username_searching
+            or state.email_searching
+            or state.phone_searching
+        ):
             if self._render_flush_task and not self._render_flush_task.done():
                 self._render_flush_task.cancel()
                 self._render_flush_task = None
@@ -1776,6 +2079,33 @@ class AppController:
             state.recursive_found = int(recursion.get("found", 0) or 0)
             state.recursive_errors = int(recursion.get("errors", 0) or 0)
             state.recursive_current = ""
+        elif mode == MODE_PHONE:
+            metadata = PhoneMetadata.from_dict(snapshot.get("metadata") or {})
+            results = [
+                PhoneResult(
+                    platform=str(row.get("platform") or "Unknown"),
+                    category=str(row.get("category") or ""),
+                    status=str(row.get("status") or "Error"),
+                    phone=str(row.get("phone") or query.strip()),
+                    url=str(row.get("url") or ""),
+                    reason=str(row.get("reason") or ""),
+                    extra=dict(row.get("extra") or {}),
+                    media=dict(row.get("media") or {}),
+                )
+                for row in snapshot.get("results", [])
+            ]
+            progress = PhoneSearchProgress(query.strip(), metadata.region_code)
+            progress.metadata = metadata
+            progress.results = results
+            progress.total = int(snapshot.get("total") or len(results))
+            progress.checked = int(snapshot.get("checked") or progress.total)
+            progress.is_running = False
+            state.phone_current = query.strip()
+            if not state.phone_region:
+                state.phone_region = metadata.region_code
+            state.phone_progress = progress
+            state.search_mode = MODE_PHONE
+            state.search_progress = progress
         else:
             all_email = snapshot.get("email_results", [])
             state.recursive_targets = 0
@@ -1830,7 +2160,9 @@ class AppController:
             state.search_progress = email_progress
 
         state.is_searching = bool(
-            state.username_searching or state.email_searching
+            state.username_searching
+            or state.email_searching
+            or state.phone_searching
         )
         binding.notify()
         if self._controller_methods and self._controller_methods.show_results:
@@ -1934,6 +2266,25 @@ class AppController:
                         "found": int(state.recursive_found or 0),
                         "errors": int(state.recursive_errors or 0),
                     },
+                    "timestamp": time.strftime("%Y-%m-%d %H:%M"),
+                }
+            elif mode == MODE_PHONE:
+                prog = state.phone_progress
+                snapshot = {
+                    "query": query,
+                    "mode": mode,
+                    "total": total,
+                    "checked": getattr(prog, "checked", total),
+                    "metadata": (
+                        prog.metadata.to_dict()
+                        if prog is not None
+                        and getattr(prog, "metadata", None) is not None
+                        else {}
+                    ),
+                    "results": [
+                        result.to_dict()
+                        for result in getattr(prog, "results", []) or []
+                    ],
                     "timestamp": time.strftime("%Y-%m-%d %H:%M"),
                 }
             else:

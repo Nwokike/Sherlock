@@ -3,6 +3,12 @@ date — works fully offline. One line per release; keep the entry for the
 current APP_VERSION in sync when bumping (guarded by tests)."""
 
 CHANGELOG: dict[str, str] = {
+    "2.4.0": (
+        "• New Phone mode (beta): silent account checks with masked email, display name, profile photo and regional datacenter hints\n"
+        "• Phone results, history, cached reopen, exports and the shade notification are fully wired\n"
+        "• Email checks retry through rate limits and render recovery details; TLS fingerprint bumped to chrome150\n"
+        "• Every option verified against the engines: no dead settings\n"
+    ),
     "2.3.1": (
         "• PDF Intelligence Dossier saves again: a corrupt cached avatar is now detected, discarded, and skipped instead of aborting the report\n"
         "• Identity Network Analysis scrolls properly on phones, so hubs and communities are no longer cut off\n"

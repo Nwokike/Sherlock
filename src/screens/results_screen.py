@@ -1,4 +1,4 @@
-"""ResultsScreen — live search results for both username and email OSINT.
+"""ResultsScreen — live search results for username, email and phone OSINT.
 
 @ft.component — reads observable state.progress_version to re-render on each tick.
 
@@ -23,7 +23,7 @@ from components.profile_detail_dialog import show_profile_detail_dialog
 from components.result_card import ResultCard
 from components.stat_card import StatCard
 from core import tokens
-from core.constants import MODE_EMAIL
+from core.constants import MODE_EMAIL, MODE_PHONE
 from core.theme import AppColors
 from hooks.use_debounce import use_debounce
 from state.app_state import AppStateCtx
@@ -103,6 +103,125 @@ def _resolve_username_view_data(state, progress=None) -> _UsernameViewData:
         is_cancelled=is_cancelled,
         is_running=is_running,
         username=username,
+    )
+
+
+class _PhoneViewData(NamedTuple):
+    results: list
+    registered: list
+    not_registered: list
+    errors: list
+    skipped: list
+    total: int
+    checked: int
+    metadata: object | None
+    is_cancelled: bool
+    is_running: bool
+    phone: str
+
+
+def _resolve_phone_view_data(state, progress=None) -> _PhoneViewData:
+    if progress is None:
+        progress = state.phone_progress
+    results = list(getattr(progress, "results", []) or [])
+    grouped = {
+        "Claimed": [r for r in results if getattr(r, "status", "") == "Claimed"],
+        "Available": [
+            r for r in results if getattr(r, "status", "") == "Available"
+        ],
+        "Error": [r for r in results if getattr(r, "status", "") == "Error"],
+        "Skipped": [r for r in results if getattr(r, "status", "") == "Skipped"],
+    }
+    return _PhoneViewData(
+        results=results,
+        registered=grouped["Claimed"],
+        not_registered=grouped["Available"],
+        errors=grouped["Error"],
+        skipped=grouped["Skipped"],
+        total=int(getattr(progress, "total", 0) or len(results)),
+        checked=int(getattr(progress, "checked", 0) or len(results)),
+        metadata=getattr(progress, "metadata", None),
+        is_cancelled=bool(getattr(progress, "is_cancelled", False)),
+        is_running=bool(getattr(progress, "is_running", False)),
+        phone=str(getattr(progress, "phone", "") or state.phone_current),
+    )
+
+
+def _phone_meta_card(metadata) -> Control:
+    if metadata is None:
+        return ft.Container(width=0, height=0)
+    chips = [
+        ("Region", metadata.region_name or metadata.region_code or "—"),
+        ("Carrier", metadata.carrier or "—"),
+        ("Line", metadata.number_type.replace("_", " ").title()),
+        ("Timezone", ", ".join(metadata.timezones) or "—"),
+    ]
+    return ft.Container(
+        content=ft.Column(
+            [
+                ft.Row(
+                    [
+                        ft.Icon(
+                            ft.Icons.PHONE_IPHONE_ROUNDED,
+                            size=tokens.ICON_MD,
+                            color=AppColors.PRIMARY,
+                        ),
+                        ft.Text(
+                            metadata.e164,
+                            size=tokens.FONT_MD,
+                            weight=ft.FontWeight.W_700,
+                            selectable=True,
+                        ),
+                        ft.Container(expand=True),
+                        ft.Text(
+                            metadata.international,
+                            size=tokens.FONT_XS,
+                            color=ft.Colors.ON_SURFACE_VARIANT,
+                        ),
+                    ],
+                    spacing=tokens.SPACE_SM,
+                ),
+                ft.Row(
+                    [
+                        ft.Container(
+                            content=ft.Text(
+                                f"{label}: {value}",
+                                size=tokens.FONT_XS,
+                                color=ft.Colors.ON_SURFACE_VARIANT,
+                            ),
+                            padding=ft.Padding(
+                                tokens.SPACE_SM,
+                                tokens.SPACE_XS,
+                                tokens.SPACE_SM,
+                                tokens.SPACE_XS,
+                            ),
+                            border_radius=tokens.RADIUS_SM,
+                            bgcolor=ft.Colors.with_opacity(
+                                0.08, AppColors.PRIMARY
+                            ),
+                        )
+                        for label, value in chips
+                    ],
+                    wrap=True,
+                    spacing=tokens.SPACE_XS,
+                ),
+            ],
+            spacing=tokens.SPACE_XS,
+        ),
+        padding=ft.Padding(
+            tokens.SPACE_XL,
+            tokens.SPACE_SM,
+            tokens.SPACE_XL,
+            tokens.SPACE_SM,
+        ),
+        margin=ft.Margin(
+            tokens.SPACE_XL, tokens.SPACE_MD, tokens.SPACE_XL, 0
+        ),
+        border_radius=tokens.RADIUS_LG,
+        bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
+        border=ft.Border.all(
+            1, ft.Colors.with_opacity(tokens.OPACITY_SUBTLE, ft.Colors.OUTLINE)
+        ),
     )
 
 
@@ -187,9 +306,13 @@ def ResultsScreen() -> Control:
     # Mode is the user's current view; each mode owns its own live slot, so
     # switching modes never shows the other mode's progress as this one's.
     is_email_mode = state.search_mode == MODE_EMAIL
+    is_phone_mode = state.search_mode == MODE_PHONE
     active_progress = (
-        state.email_progress if is_email_mode else state.username_progress
+        state.phone_progress
+        if is_phone_mode
+        else (state.email_progress if is_email_mode else state.username_progress)
     )
+    phone_view = _resolve_phone_view_data(state, active_progress)
     # Typed snapshot for username mode — never dereference the raw
     # progress object for username rendering (see _resolve_username_view_data).
     username_view = _resolve_username_view_data(state, active_progress)
@@ -198,7 +321,9 @@ def ResultsScreen() -> Control:
     # maigret returns — owner saw Results say 'finished' while the banner
     # still counted 504/509). Results and the ActiveScanBanner now agree.
     is_running = bool(
-        state.email_searching if is_email_mode else state.username_searching
+        state.phone_searching
+        if is_phone_mode
+        else (state.email_searching if is_email_mode else state.username_searching)
     )
 
     filter_query, set_local_filter = ft.use_state(state.results_filter)
@@ -224,7 +349,7 @@ def ResultsScreen() -> Control:
 
     tab_index = state.results_tab
     # A mode switch can leave a tab index from the other mode's tab count.
-    tab_index = min(tab_index, 3 if is_email_mode else 2)
+    tab_index = min(tab_index, 3 if (is_email_mode or is_phone_mode) else 2)
 
     def set_tab_index(value: int) -> None:
         state.results_tab = value
@@ -248,7 +373,13 @@ def ResultsScreen() -> Control:
         """Pull-to-refresh: re-run the query currently on screen."""
         if is_running:
             return
-        if is_email_mode:
+        if is_phone_mode:
+            target = state.phone_current or phone_view.phone
+            if target and hasattr(controller, "start_phone_search"):
+                await controller.start_phone_search(
+                    target, region=state.phone_region or None
+                )
+        elif is_email_mode:
             target = (
                 state.email_results_address
                 or state.email_current
@@ -297,6 +428,34 @@ def ResultsScreen() -> Control:
             context=getattr(r, "context", None),
             keyword_hit=bool(getattr(r, "keyword_hit", False)),
             http_status=getattr(r, "http_status", None),
+        )
+
+    def _show_phone_details(r):
+        from flet import context
+
+        page = context.page
+        if not page:
+            return
+        from core.platform_services import haptic
+
+        with contextlib.suppress(Exception):
+            asyncio.create_task(haptic().light_impact())
+        with contextlib.suppress(Exception):
+            page.pop_dialog()
+        show_profile_detail_dialog(
+            page=page,
+            site_name=getattr(r, "platform", "Unknown"),
+            status=getattr(r, "status", "Error"),
+            mode="phone",
+            target_query=phone_view.phone,
+            url_main=getattr(r, "url", "") or None,
+            others={
+                **dict(getattr(r, "extra", {}) or {}),
+                "category": getattr(r, "category", ""),
+                "media": dict(getattr(r, "media", {}) or {}),
+                "reason": getattr(r, "reason", ""),
+            },
+            phone_metadata=phone_view.metadata,
         )
 
     def _show_email_details(r):
@@ -359,7 +518,194 @@ def ResultsScreen() -> Control:
         return [r for r in items if q in key_fn(r).lower()]
 
     # ── Build content based on mode ───────────────────────────────────
-    if is_email_mode:
+    phone_meta_card = ft.Container(width=0, height=0)
+    if is_phone_mode:
+        def _phone_filter_key(r):
+            return " ".join(
+                [
+                    getattr(r, "platform", "") or "",
+                    getattr(r, "category", "") or "",
+                    getattr(r, "url", "") or "",
+                    " ".join(
+                        str(value)
+                        for value in (getattr(r, "extra", {}) or {}).values()
+                    ),
+                ]
+            )
+
+        registered_items = _filter_by_name(phone_view.registered, _phone_filter_key)
+        not_registered_items = _filter_by_name(
+            phone_view.not_registered, _phone_filter_key
+        )
+        phone_error_items = _filter_by_name(phone_view.errors, _phone_filter_key)
+        skipped_items = _filter_by_name(phone_view.skipped, _phone_filter_key)
+        total = phone_view.total
+        checked = phone_view.checked
+        if state.sort_results_az:
+            for rows in (
+                registered_items,
+                not_registered_items,
+                phone_error_items,
+                skipped_items,
+            ):
+                rows.sort(key=lambda r: (getattr(r, "platform", "") or "").lower())
+
+        def _make_phone_card(r):
+            extra = dict(getattr(r, "extra", {}) or {})
+            media = dict(getattr(r, "media", {}) or {})
+            return ResultCard(
+                site_name=getattr(r, "platform", "Unknown"),
+                status=getattr(r, "status", "Error"),
+                url_main=getattr(r, "url", None),
+                on_tap=lambda item=r: _show_phone_details(item),
+                others={
+                    **extra,
+                    "category": getattr(r, "category", ""),
+                    "media": media,
+                    "reason": getattr(r, "reason", ""),
+                },
+                primary_query=phone_view.phone,
+            )
+
+        phone_specs = [
+            (
+                registered_items,
+                "No registrations found",
+                "No phonsint platform reported this number as registered.",
+            ),
+            (
+                not_registered_items,
+                "All checks registered",
+                "Every checked platform reported this number as registered.",
+            ),
+            (
+                phone_error_items,
+                "No errors",
+                "Every phone check completed without an error.",
+            ),
+            (
+                skipped_items,
+                "No skipped checks",
+                "No checks were skipped.",
+            ),
+        ]
+        phone_spec = phone_specs[min(tab_index, len(phone_specs) - 1)]
+        phone_slot = ft.use_memo(
+            lambda: _build_result_list(
+                phone_spec[0],
+                phone_spec[1],
+                phone_spec[2],
+                _make_phone_card,
+                debounced_filter,
+                on_refresh=_refresh_results,
+                visible_limit=visible_count,
+                on_load_more=lambda: _load_more(len(phone_spec[0])),
+            ),
+            [
+                tab_index,
+                debounced_filter,
+                visible_count,
+                len(phone_view.registered),
+                len(phone_view.not_registered),
+                len(phone_view.errors),
+                len(phone_view.skipped),
+                state.sort_results_az,
+            ],
+        )
+        tabs = ft.Tabs(
+            selected_index=tab_index,
+            length=4,
+            on_change=lambda e: set_tab_index(e.control.selected_index),
+            content=ft.Column(
+                [
+                    ft.TabBar(
+                        tabs=[
+                            ft.Tab(label=f"Registered ({len(registered_items)})"),
+                            ft.Tab(label=f"Not Registered ({len(not_registered_items)})"),
+                            ft.Tab(label=f"Errors ({len(phone_error_items)})"),
+                            ft.Tab(label=f"Skipped ({len(skipped_items)})"),
+                        ],
+                        scrollable=False,
+                        indicator_color=ft.Colors.PRIMARY,
+                        label_color=ft.Colors.PRIMARY,
+                        unselected_label_color=ft.Colors.with_opacity(
+                            tokens.OPACITY_DIM, ft.Colors.ON_SURFACE
+                        ),
+                        label_padding=ft.Padding(
+                            tokens.SPACE_LG,
+                            tokens.SPACE_SM,
+                            tokens.SPACE_LG,
+                            tokens.SPACE_SM,
+                        ),
+                    ),
+                    ft.TabBarView(
+                        controls=[
+                            phone_slot if tab_index == 0 else ft.Container(),
+                            phone_slot if tab_index == 1 else ft.Container(),
+                            phone_slot if tab_index == 2 else ft.Container(),
+                            phone_slot if tab_index == 3 else ft.Container(),
+                        ],
+                        expand=True,
+                    ),
+                ],
+                expand=True,
+                spacing=0,
+            ),
+            expand=True,
+        )
+        stats_row = ft.Row(
+            controls=[
+                StatCard(
+                    "Registered",
+                    str(len(phone_view.registered)),
+                    AppColors.SUCCESS,
+                    on_click=lambda: set_tab_index(0),
+                    selected=tab_index == 0,
+                ),
+                StatCard(
+                    "Not Registered",
+                    str(len(phone_view.not_registered)),
+                    ft.Colors.with_opacity(tokens.OPACITY_DIM, ft.Colors.ON_SURFACE),
+                    on_click=lambda: set_tab_index(1),
+                    selected=tab_index == 1,
+                    bgcolor=ft.Colors.TRANSPARENT,
+                ),
+                StatCard(
+                    "Errors",
+                    str(len(phone_view.errors)),
+                    AppColors.WARNING,
+                    on_click=lambda: set_tab_index(2),
+                    selected=tab_index == 2,
+                ),
+                StatCard(
+                    "Skipped",
+                    str(len(phone_view.skipped)),
+                    ft.Colors.PRIMARY,
+                    on_click=lambda: set_tab_index(3),
+                    selected=tab_index == 3,
+                ),
+            ],
+            spacing=tokens.SPACE_SM,
+            alignment=ft.MainAxisAlignment.SPACE_EVENLY,
+        )
+        if phone_view.is_cancelled:
+            progress_label = (
+                f"Cancelled — {phone_view.checked}/{phone_view.total} checks"
+            )
+        elif phone_view.checked == 0 and phone_view.total == 0:
+            progress_label = "Initializing..."
+        else:
+            pct = int(phone_view.checked / max(phone_view.total, 1) * 100)
+            progress_label = (
+                f"Checking {phone_view.checked}/{phone_view.total} platforms "
+                f"({pct}%)..."
+            )
+
+        def cancel_callback(e):
+            controller.cancel_phone_search()
+
+        phone_meta_card = _phone_meta_card(phone_view.metadata)
+    elif is_email_mode:
         if active_progress and hasattr(active_progress, "checked_modules"):
 
             def _to_dict(r):
@@ -794,9 +1140,13 @@ def ResultsScreen() -> Control:
         ),
     )
     filter_hint = (
-        "Filter by platform, domain, or recovery hint..."
-        if is_email_mode
-        else "Filter by network, domain, tag, or name..."
+        "Filter by platform, category, or metadata..."
+        if is_phone_mode
+        else (
+            "Filter by platform, domain, or recovery hint..."
+            if is_email_mode
+            else "Filter by network, domain, tag, or name..."
+        )
     )
     filter_box = ft.Container(
         content=ft.TextField(
@@ -827,7 +1177,7 @@ def ResultsScreen() -> Control:
         # 0..1 fraction.
         engine_known_total = username_view.engine_total or (
             getattr(active_progress, "total_modules", 0) or 0
-        )
+        ) or (getattr(active_progress, "total", 0) or 0)
         if checked == 0 and engine_known_total == 0:
             progress_val = None
         elif total > 0:
@@ -880,6 +1230,7 @@ def ResultsScreen() -> Control:
     recursion_note = ft.Container(width=0, height=0)
     if (
         not is_email_mode
+        and not is_phone_mode
         and state.recursive_search
         and (is_running or username_view.checked)
     ):
@@ -930,6 +1281,7 @@ def ResultsScreen() -> Control:
     return ft.Column(
         controls=[
             progress_section,
+            phone_meta_card,
             recursion_note,
             stats_card,
             filter_box,

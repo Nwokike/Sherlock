@@ -25,11 +25,11 @@ FGS_ID = 1
 DONE_ID = 2
 FAILED_ID = 15
 # One result slot per job kind, so two completions do not overwrite each other.
-DONE_IDS = {"username": DONE_ID, "email": 3, "ai": 4}
-FAILED_IDS = {"username": 12, "email": 13, "ai": 14}
+DONE_IDS = {"username": DONE_ID, "email": 3, "ai": 4, "phone": 5}
+FAILED_IDS = {"username": 12, "email": 13, "ai": 14, "phone": 16}
 # Separate progress notifications so two concurrent scans stack instead of
 # overwriting one FGS notification.
-PROGRESS_IDS = {"username": 101, "email": 102, "ai": 103}
+PROGRESS_IDS = {"username": 101, "email": 102, "ai": 103, "phone": 104}
 CHANNEL_ID = "sherlock_jobs"
 CHANNEL_NAME = "Background scans"
 ICON = "ic_stat_sherlock"
@@ -248,7 +248,7 @@ def parse_intent(payload: str | None) -> tuple[str, str] | None:
         if parsed.netloc != "results":
             return None
         mode = (query.get("mode") or [""])[0]
-        if mode in ("username", "email") and target:
+        if mode in ("username", "email", "phone") and target:
             return mode, target
     except Exception:
         pass
@@ -494,7 +494,7 @@ class NotificationService:
             actions = [
                 ftn.NotificationAction(id="cancel_all", title="Cancel all")
             ]
-        elif mode in ("username", "email"):
+        elif mode in ("username", "email", "phone"):
             actions = [ftn.NotificationAction(id="cancel", title="Cancel")]
         try:
             await asyncio.wait_for(
@@ -596,6 +596,14 @@ class NotificationService:
 def _job_body(mode: str, target: str, checked: int, total: int, found: int) -> str:
     if mode == "ai":
         return "Analysing the dossier with AI…"
+    if mode == "phone":
+        if total > 0:
+            pct = int(checked / max(total, 1) * 100)
+            return (
+                f"Scanning {target} · {checked}/{total} checks ({pct}%) · "
+                f"{found} registered"
+            )
+        return f"Scanning {target} · starting…"
     label = f"@{target}" if mode == "username" else target
     if total > 0:
         pct = int(checked / max(total, 1) * 100)
@@ -786,6 +794,10 @@ class NotificationCenter:
         await service.show_summary(
             len(active), active[0].mode, active[0].target
         )
+        active_modes = {job.mode for job in active}
+        for mode in PROGRESS_IDS:
+            if mode not in active_modes:
+                await service.cancel_progress(mode)
         for job in active:
             progress = _state_progress(job.mode)
             checked, total, found = _counts(progress)
@@ -901,17 +913,21 @@ class NotificationCenter:
         if mode == "username":
             state.current_username = target
             state.search_progress = state.username_progress
+        elif mode == "phone":
+            state.phone_current = target
+            state.search_progress = state.phone_progress
         else:
             state.email_current = target
             state.search_progress = state.email_progress
 
     def on_action(self, action_id: str, payload: str | None) -> None:
         if action_id == "cancel_all":
-            for mode in ("username", "email", "ai"):
+            for mode in ("username", "email", "phone", "ai"):
                 registry.cancel(mode)
             try:
                 asyncio.create_task(self.cancelled("username"))
                 asyncio.create_task(self.cancelled("email"))
+                asyncio.create_task(self.cancelled("phone"))
                 asyncio.create_task(self.cancelled("ai"))
                 asyncio.create_task(_clear_job_descriptor())
             except Exception:
@@ -926,20 +942,20 @@ class NotificationCenter:
         if registry.cancel(mode):
             try:
                 asyncio.create_task(self.cancelled(mode))
-                if registry.active_count() == 0:
-                    asyncio.create_task(_clear_job_descriptor())
+                asyncio.create_task(_clear_job_descriptor(mode))
             except Exception:
                 pass
 
 
-async def _clear_job_descriptor() -> None:
+async def _clear_job_descriptor(mode: str | None = None) -> None:
     from core.constants import STORAGE_ACTIVE_JOB
     from services.storage_service import get_storage
 
     try:
         storage = get_storage()
-        for mode in ("username", "email"):
-            await storage.delete(f"{STORAGE_ACTIVE_JOB}_{mode}")
+        modes = (mode,) if mode else ("username", "email", "phone")
+        for item in modes:
+            await storage.delete(f"{STORAGE_ACTIVE_JOB}_{item}")
     except Exception:
         pass
 
@@ -949,10 +965,24 @@ def _state_progress(mode: str):
 
     if mode == "ai":
         return None
+    if mode == "phone":
+        return state.phone_progress
     return state.email_progress if mode == "email" else state.username_progress
 
 
 def _counts(progress) -> tuple[int, int, int]:
+    if progress is None:
+        return 0, 0, 0
+    results = getattr(progress, "results", None)
+    if results is not None:
+        registered = sum(
+            1 for item in results if getattr(item, "status", "") == "Claimed"
+        )
+        return (
+            int(getattr(progress, "checked", 0) or 0),
+            int(getattr(progress, "total", 0) or 0),
+            registered,
+        )
     checked = getattr(progress, "checked_modules", 0) or getattr(
         progress, "checked_sites", 0
     )

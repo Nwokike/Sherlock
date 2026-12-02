@@ -4,11 +4,12 @@ import asyncio
 from unittest.mock import MagicMock
 
 from components.active_scan_banner import ActiveScanBanner
-from core.constants import MODE_EMAIL, MODE_USERNAME
+from core.constants import MODE_EMAIL, MODE_PHONE, MODE_USERNAME
 from core.state import state
 from main import AppController
 from services.email_service import EmailSearchProgress
 from services.job_registry import registry
+from services.phone_service import PhoneResult, PhoneSearchProgress, build_metadata
 from services.sherlock_service import SearchProgress
 
 
@@ -268,6 +269,57 @@ def test_resume_surface_respects_a_notification_intent(fake_page):
     assert state.pending_view == "results"
     assert state.pending_target == "alice"
     assert state.search_mode == MODE_EMAIL
+
+
+def test_resume_surface_follows_a_live_phone_scan(fake_page):
+    controller = AppController(fake_page)
+    state.search_mode = MODE_EMAIL
+    state.phone_searching = True
+    state.phone_current = "+2348031234567"
+    progress = PhoneSearchProgress("+2348031234567", "NG")
+    progress.metadata = build_metadata("+2348031234567")
+    state.phone_progress = progress
+    registry.begin(MODE_PHONE, "+2348031234567", object())
+
+    controller._select_resume_surface()
+    assert state.search_mode == MODE_PHONE
+    assert state.phone_searching is True
+    assert state.search_progress is progress
+
+
+def test_open_cached_phone_result(fake_page):
+    controller = AppController(fake_page)
+    controller._controller_methods = MagicMock()
+    controller._controller_methods.show_results = lambda: None
+    metadata = build_metadata("+2348031234567")
+    state.results_cache.clear()
+    state.set_cached_result(
+        MODE_PHONE,
+        metadata.e164,
+        {
+            "query": metadata.e164,
+            "mode": MODE_PHONE,
+            "total": 2,
+            "checked": 2,
+            "metadata": metadata.to_dict(),
+            "results": [
+                PhoneResult(
+                    "Facebook", "Social", "Claimed", metadata.e164
+                ).to_dict(),
+                PhoneResult(
+                    "Amazon", "Shopping", "Available", metadata.e164
+                ).to_dict(),
+            ],
+        },
+    )
+
+    assert controller.open_cached_result(metadata.e164, MODE_PHONE) is True
+    assert state.search_mode == MODE_PHONE
+    assert state.phone_current == metadata.e164
+    assert state.phone_progress is not None
+    assert len(state.phone_progress.results) == 2
+    assert state.phone_progress.metadata.carrier == "MTN"
+
 
 
 def test_smart_reattach_to_ongoing_search(fake_page):

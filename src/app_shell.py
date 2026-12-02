@@ -108,6 +108,123 @@ def _email_export_bytes(format_type: str, app_state) -> bytes | None:
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
+def _phone_export_bytes(format_type: str, app_state) -> bytes | None:
+    """CSV/JSON/TXT/MD/HTML export for phonsint phone results."""
+    if format_type not in ("csv", "json", "txt", "md", "html"):
+        return None
+    progress = app_state.phone_progress
+    rows = list(getattr(progress, "results", []) or [])
+    phone = getattr(progress, "phone", "") or app_state.phone_current or "unknown"
+    metadata = getattr(progress, "metadata", None)
+    meta = metadata.to_dict() if metadata is not None else {}
+
+    def _csv_cell(value) -> str:
+        """Neutralize spreadsheet formula triggers (e.g. the leading +)."""
+        text = "" if value is None else str(value)
+        if text.lstrip().startswith(("=", "+", "-", "@", "\t", "\r", "\n")):
+            return "'" + text
+        return text
+
+    if format_type == "csv":
+        import csv
+        import io
+        import json
+
+        out = io.StringIO()
+        writer = csv.writer(out)
+        writer.writerow(
+            [
+                "phone",
+                "platform",
+                "category",
+                "status",
+                "url",
+                "reason",
+                "extra",
+                "media",
+            ]
+        )
+        for row in rows:
+            writer.writerow(
+                [
+                    _csv_cell(phone),
+                    _csv_cell(row.platform),
+                    _csv_cell(row.category),
+                    _csv_cell(row.status),
+                    _csv_cell(row.url),
+                    _csv_cell(row.reason),
+                    _csv_cell(
+                        json.dumps(row.extra, ensure_ascii=False, default=str)
+                        if row.extra
+                        else ""
+                    ),
+                    _csv_cell(
+                        json.dumps(row.media, ensure_ascii=False, default=str)
+                        if row.media
+                        else ""
+                    ),
+                ]
+            )
+        return out.getvalue().encode("utf-8")
+
+    if format_type == "json":
+        import json
+
+        return json.dumps(
+            {
+                "phone": phone,
+                "metadata": meta,
+                "results": [row.to_dict() for row in rows],
+            },
+            indent=2,
+            ensure_ascii=False,
+            default=str,
+        ).encode("utf-8")
+
+    heading = (
+        f"# Sherlock phone OSINT — {phone}"
+        if format_type == "md"
+        else f"Sherlock phone OSINT — {phone}"
+    )
+    lines = [heading, ""]
+    if meta:
+        lines.extend(
+            [
+                f"E.164: {meta.get('e164') or phone}",
+                f"International: {meta.get('international') or '—'}",
+                f"Region: {meta.get('region') or meta.get('region_code') or '—'}",
+                f"Carrier: {meta.get('carrier') or '—'}",
+                f"Line: {meta.get('number_type') or '—'}",
+                f"Timezone: {', '.join(meta.get('timezones') or []) or '—'}",
+                "",
+            ]
+        )
+    for row in rows:
+        lines.append(
+            f"{row.platform} [{row.category or 'other'}]: {row.status}"
+        )
+        if row.url:
+            lines.append(f"  URL: {row.url}")
+        if row.reason:
+            lines.append(f"  Reason: {row.reason}")
+        for key, value in (row.extra or {}).items():
+            lines.append(f"  {str(key).replace('_', ' ').title()}: {value}")
+        for key, value in (row.media or {}).items():
+            lines.append(f"  {str(key).replace('_', ' ').title()}: {value}")
+    if format_type == "md":
+        return ("\n".join(lines) + "\n").encode("utf-8")
+    if format_type == "html":
+        import html
+
+        body = "<br/>".join(html.escape(line) for line in lines)
+        return (
+            "<!doctype html><meta charset='utf-8'><body><pre>"
+            + body
+            + "</pre></body>"
+        ).encode("utf-8")
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
 def _report_enrichments(progress, enrichments) -> dict:
     """Merge each claimed result's scan metadata into the report payload.
 
@@ -224,23 +341,37 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                 controller.close_dialog()
                 progress = app_state.search_progress
                 from core.constants import MODE_EMAIL as _MODE_EMAIL
+                from core.constants import MODE_PHONE as _MODE_PHONE
 
                 email_rows = (
                     list(app_state.email_results or [])
                     if app_state.search_mode == _MODE_EMAIL
                     else []
                 )
-                if not progress and not email_rows:
+                phone_rows = (
+                    list(getattr(app_state.phone_progress, "results", []) or [])
+                    if app_state.search_mode == _MODE_PHONE
+                    else []
+                )
+                if not progress and not email_rows and not phone_rows:
                     return
                 await controller.show_interstitial()
+                is_phone = (
+                    app_state.search_mode == _MODE_PHONE
+                    or getattr(progress, "phone", None) is not None
+                )
                 is_email = (
                     app_state.search_mode == _MODE_EMAIL
                     or getattr(progress, "email", None) is not None
                 )
                 username = (
-                    app_state.email_results_address or "unknown"
-                    if is_email
-                    else (app_state.last_results_username or "unknown")
+                    app_state.phone_current or "unknown"
+                    if is_phone
+                    else (
+                        app_state.email_results_address or "unknown"
+                        if is_email
+                        else (app_state.last_results_username or "unknown")
+                    )
                 )
                 report_enrichments = _report_enrichments(
                     progress, app_state.enrichments
@@ -269,7 +400,12 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                             )
                         app_state.ai_router_url = ai_base
 
-                        if is_email:
+                        if is_phone:
+                            phone_md = _phone_export_bytes("md", app_state)
+                            if not phone_md:
+                                raise RuntimeError("No results to analyse")
+                            markdown = phone_md.decode("utf-8")
+                        elif is_email:
                             markdown = generate_email_markdown_report(
                                 app_state.email_results_address or "unknown",
                                 list(app_state.email_results or []),
@@ -344,6 +480,14 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                             refresh=_read_fallback_catalog,
                         )
                         return
+                    elif is_phone:
+                        report_bytes = _phone_export_bytes(format_type, app_state)
+                        if report_bytes is None:
+                            raise ValueError(
+                                "PDF/XMind/graph reports are username-mode — "
+                                "phone results export as CSV, JSON, TXT, "
+                                "Markdown, or HTML"
+                            )
                     elif is_email:
                         report_bytes = _email_export_bytes(format_type, app_state)
                         if report_bytes is None:
@@ -931,6 +1075,7 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
 
         def _show_export_dialog(e):
             from core.constants import MODE_EMAIL as _MODE_EMAIL
+            from core.constants import MODE_PHONE as _MODE_PHONE
             from core.state import state as app_state
 
             email_rows = (
@@ -938,11 +1083,20 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                 if app_state.search_mode == _MODE_EMAIL
                 else []
             )
-            if not app_state.search_progress and not email_rows:
+            phone_rows = (
+                list(getattr(app_state.phone_progress, "results", []) or [])
+                if app_state.search_mode == _MODE_PHONE
+                else []
+            )
+            if not app_state.search_progress and not email_rows and not phone_rows:
                 return
             is_email_results = (
                 app_state.search_mode == _MODE_EMAIL
                 or getattr(app_state.search_progress, "email", None) is not None
+            )
+            is_phone_results = (
+                app_state.search_mode == _MODE_PHONE
+                or getattr(app_state.search_progress, "phone", None) is not None
             )
             sheet = ft.BottomSheet(
                 content=ft.Container(
@@ -958,6 +1112,7 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                                     ft.Icons.ACCOUNT_TREE_ROUNDED,
                                     color=AppColors.PRIMARY,
                                 ),
+                                visible=not (is_email_results or is_phone_results),
                                 on_click=lambda e: (
                                     controller.close_dialog(),
                                     asyncio.create_task(
@@ -969,7 +1124,7 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                             ),
                             *(
                                 []
-                                if is_email_results
+                                if (is_email_results or is_phone_results)
                                 else [
                                     ft.ListTile(
                                         title=ft.Text(
@@ -1109,6 +1264,7 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
 
         def _restart(e):
             from core.constants import MODE_EMAIL as _MODE_EMAIL
+            from core.constants import MODE_PHONE as _MODE_PHONE
             from core.state import state as app_state
 
             # Owner fix: the retry button must respect the MODE of the
@@ -1116,10 +1272,22 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
             # (previously it only ever started a username scan, so the
             # email retry silently did nothing or restarted an old query).
             prog = app_state.search_progress
+            is_phone = app_state.search_mode == _MODE_PHONE or getattr(
+                prog, "phone", None
+            ) is not None
             is_email = app_state.search_mode == _MODE_EMAIL or getattr(
                 prog, "email", None
                 ) is not None
-            if is_email:
+            if is_phone:
+                target = app_state.phone_current or getattr(prog, "phone", "")
+                if target:
+                    asyncio.create_task(
+                        controller.start_phone_search(
+                            target, region=app_state.phone_region or None
+                        )
+                    )
+                    controller.show_results()
+            elif is_email:
                 target = app_state.email_results_address or getattr(
                     prog, "email", None
                 )
@@ -1132,15 +1300,19 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                 )
                 controller.show_results()
 
-        from core.constants import MODE_EMAIL
+        from core.constants import MODE_EMAIL, MODE_PHONE
         from core.state import state as app_state
 
         is_email_results = (
             app_state.search_mode == MODE_EMAIL
             or getattr(app_state.search_progress, "email", None) is not None
         )
+        is_phone_results = (
+            app_state.search_mode == MODE_PHONE
+            or getattr(app_state.search_progress, "phone", None) is not None
+        )
         _actions: list[ft.Control] = []
-        if not is_email_results:
+        if not is_email_results and not is_phone_results:
             _actions.extend(
                 [
                     ft.IconButton(
@@ -1379,7 +1551,11 @@ def AppShell() -> Control:
             live = (
                 state.email_searching
                 if mode == "email"
-                else state.username_searching
+                else (
+                    state.phone_searching
+                    if mode == "phone"
+                    else state.username_searching
+                )
             )
             if not live and not state.is_searching and hasattr(
                 controller, "open_cached_result"

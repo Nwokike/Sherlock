@@ -84,9 +84,8 @@ def _load_validators_pkg() -> dict:
 # tumblr, walmart, ...) bind impersonate_request_async at module load.
 # We wrap the helper BEFORE the first load_validators() so every bound
 # reference is wrapped too. The wrapper picks the fingerprint per scan:
-# the stealth toggle requests a modern Chrome (chrome131), otherwise
-# upstream's chrome120 default is used. Modules that pass an explicit
-# fingerprint keep theirs.
+# auto uses the device-appropriate modern profile; an existing explicit
+# fingerprint is preserved. Modules that pass their own keep it.
 _FINGERPRINT: str | None = None
 
 if _HOLEHE_AVAILABLE:
@@ -103,14 +102,31 @@ if _HOLEHE_AVAILABLE:
                 data=None,
                 allow_redirects=True,
                 impersonate=None,
+                **kwargs,
             ):
+                selected = impersonate or _FINGERPRINT or "chrome150"
+                if kwargs:
+                    # Several v2 modules pass query params/JSON bodies that
+                    # upstream's thin helper does not accept. Use the same
+                    # AsyncSession request path with the extra arguments.
+                    from curl_cffi.requests import AsyncSession
+
+                    async with AsyncSession(impersonate=selected) as session:
+                        return await session.request(
+                            method,
+                            url,
+                            headers=headers or {},
+                            data=data,
+                            allow_redirects=allow_redirects,
+                            **kwargs,
+                        )
                 return await _orig_impersonate(
                     url,
                     method=method,
                     headers=headers,
                     data=data,
                     allow_redirects=allow_redirects,
-                    impersonate=impersonate or _FINGERPRINT or "chrome120",
+                    impersonate=selected,
                 )
 
             _imp.impersonate_request_async = _impersonate_wrapped
@@ -400,8 +416,8 @@ class EmailService:
         chosen = (fingerprint or "auto").strip()
         if chosen == "auto":
             # P2-3: Android devices present as Chrome Android; desktops as
-            # chrome131.
-            chosen = "chrome131"
+            # the current Chrome desktop profile.
+            chosen = "chrome150"
             try:
                 from flet import context as _flet_context
 

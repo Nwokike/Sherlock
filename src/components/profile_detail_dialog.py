@@ -50,14 +50,31 @@ async def _copy_text(page: ft.Page, text: str, label: str):
         logger.warning("Copy failed: %s", exc)
 
 
-def _status_pill(status: str) -> ft.Control:
+def _status_pill(status: str, *, label: str | None = None) -> ft.Control:
     claimed = status == "Claimed"
     available = status in ("Available", "Illegal")
-    color = AppColors.SUCCESS if claimed else (AppColors.WARNING if available else AppColors.ERROR)
-    label = "Confirmed" if claimed else ("Not Registered" if available else status)
+    skipped = status == "Skipped"
+    color = (
+        AppColors.SUCCESS
+        if claimed
+        else (
+            ft.Colors.with_opacity(tokens.OPACITY_DIM, ft.Colors.ON_SURFACE)
+            if skipped
+            else (AppColors.WARNING if available else AppColors.ERROR)
+        )
+    )
+    status_label = (
+        label
+        if label is not None
+        else (
+            "Confirmed"
+            if claimed
+            else ("Not Registered" if available else ("Skipped" if skipped else status))
+        )
+    )
     return ft.Container(
         content=ft.Text(
-            label,
+            status_label,
             size=tokens.FONT_XS,
             weight=ft.FontWeight.W_700,
             color=color,
@@ -78,6 +95,7 @@ def _hero(
     status: str,
     avatar_url: str | None,
     verified: bool,
+    status_label: str | None = None,
 ) -> ft.Control:
     leading: ft.Control
     if avatar_url and avatar_url.startswith("http"):
@@ -143,7 +161,7 @@ def _hero(
                 spacing=2,
                 expand=True,
             ),
-            _status_pill(status),
+            _status_pill(status, label=status_label),
         ],
         spacing=tokens.SPACE_MD,
         vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -368,6 +386,119 @@ def _email_dossier(
     )
 
 
+def _phone_dossier(
+    page: ft.Page,
+    site_name: str,
+    status: str,
+    target_query: str | None,
+    url_main: str | None,
+    others: dict,
+    phone_metadata=None,
+) -> None:
+    """Platform-reported registration check for one phone number."""
+    platform_url = str(url_main or "").strip()
+    if platform_url and not platform_url.startswith("http"):
+        platform_url = f"https://{platform_url}"
+
+    from core.actions import open_url_action
+
+    open_action = open_url_action(platform_url) if platform_url else None
+    media = others.get("media") or {}
+    preview = identity_preview({**dict(others), **dict(media)})
+    display_name = _stringify(preview["name"] or site_name)
+
+    model: dict = {
+        "platform": site_name,
+        "checked_phone": target_query,
+        "result": status,
+        "category": others.get("category"),
+        "reason": others.get("reason"),
+        "source_url": platform_url or None,
+        "media": media,
+    }
+    if phone_metadata is not None:
+        model["phone_metadata"] = (
+            phone_metadata.to_dict()
+            if hasattr(phone_metadata, "to_dict")
+            else phone_metadata
+        )
+    for key, value in others.items():
+        if key in ("category", "reason", "media"):
+            continue
+        model.setdefault(key, value)
+    model = {key: value for key, value in model.items() if value not in (None, "", {})}
+
+    async def _launch():
+        page.pop_dialog()
+        try:
+            await url_launcher().launch_url(platform_url)
+        except Exception as exc:
+            logger.warning("Failed to launch platform URL %s: %s", platform_url, exc)
+            from core.notify import show_snack
+
+            show_snack(page, ERR_OPEN_URL, bgcolor=AppColors.ERROR)
+
+    actions: list[ft.Control] = []
+    if platform_url:
+        actions.extend(
+            [
+                ft.TextButton(
+                    "Copy Platform URL",
+                    icon=ft.Icons.LINK_ROUNDED,
+                    on_click=lambda e: asyncio.create_task(
+                        _copy_text(page, platform_url, "Platform website link")
+                    ),
+                ),
+                ft.FilledButton(
+                    content=ft.Text(
+                        "Visit Platform",
+                        weight=ft.FontWeight.W_600,
+                        color=ft.Colors.WHITE,
+                    ),
+                    icon=ft.Icons.OPEN_IN_BROWSER_ROUNDED,
+                    action=open_action,
+                    on_click=(
+                        (lambda e: page.pop_dialog())
+                        if open_action
+                        else lambda e: asyncio.create_task(_launch())
+                    ),
+                ),
+            ]
+        )
+    actions.append(ft.TextButton("Close", on_click=lambda e: page.pop_dialog()))
+
+    empty_hint = (
+        "This platform reports the number as registered. "
+        "Registration is not identity proof."
+        if status == "Claimed"
+        else (
+            "This platform reports the number as not registered."
+            if status in ("Available", "Illegal")
+            else (
+                "This check was skipped by the current loud-check setting."
+                if status == "Skipped"
+                else "The platform check could not complete."
+            )
+        )
+    )
+    _dialog(
+        page,
+        title="Phone Check Dossier",
+        hero=_hero(
+            page,
+            title=display_name,
+            subtitle=f"Phone check · {target_query or 'unknown number'}",
+            status=status,
+            avatar_url=preview["avatar"],
+            verified=bool(preview["verified"]),
+            status_label="Registered" if status == "Claimed" else None,
+        ),
+        model=model,
+        actions=actions,
+        empty_hint=empty_hint,
+    )
+
+
 def _domain_of(url: str) -> str:
     try:
         from urllib.parse import urlparse
@@ -545,6 +676,7 @@ def show_profile_detail_dialog(
     keyword_hit: bool = False,
     http_status: str | None = None,
     on_recheck=None,
+    phone_metadata=None,
 ) -> None:
     """Display the complete intelligence dossier for a result."""
     if not page:
@@ -567,6 +699,16 @@ def show_profile_detail_dialog(
                 rate_limit,
                 frequent_rate_limit,
                 on_recheck=on_recheck,
+            )
+        elif mode == "phone":
+            _phone_dossier(
+                page,
+                site_name,
+                status,
+                target_query,
+                url_main,
+                others,
+                phone_metadata=phone_metadata,
             )
         else:
             _username_dossier(

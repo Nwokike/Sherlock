@@ -1,4 +1,4 @@
-"""Process-global ownership for the two independent scan engines.
+"""Process-global ownership for the independent scan engines.
 
 Flet creates a new ``Page`` when Android recreates the activity. The scan
 tasks, their engines and their progress live on the process loop, not on the
@@ -17,7 +17,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-MODES = ("username", "email", "ai")
+MODES = ("username", "email", "phone", "ai")
 
 
 @dataclass
@@ -39,6 +39,7 @@ class JobRegistry:
         self._jobs: dict[str, Job] = {}
         self._sherlock: Any | None = None
         self._email: Any | None = None
+        self._phone: Any | None = None
         self._enrich: Any | None = None
 
     # --- engines ------------------------------------------------------
@@ -57,6 +58,14 @@ class JobRegistry:
 
                 self._email = EmailService()
             return self._email
+
+    def phone_service(self):
+        with self._lock:
+            if self._phone is None:
+                from services.phone_service import PhoneService
+
+                self._phone = PhoneService()
+            return self._phone
 
     def enrich_service(self):
         with self._lock:
@@ -155,11 +164,16 @@ class JobRegistry:
         elif mode == "email":
             state.email_searching = False
             progress = state.email_progress
+        elif mode == "phone":
+            state.phone_searching = False
+            progress = state.phone_progress
         else:
             state.ai_job_running = False
             progress = None
         state.is_searching = bool(
-            state.username_searching or state.email_searching
+            state.username_searching
+            or state.email_searching
+            or state.phone_searching
         )
         if progress is not None:
             if hasattr(progress, "is_running"):
@@ -189,6 +203,7 @@ class JobRegistry:
             self._jobs.clear()
             self._sherlock = None
             self._email = None
+            self._phone = None
             self._enrich = None
 
 

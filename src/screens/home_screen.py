@@ -8,28 +8,40 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from functools import lru_cache
 
 import flet as ft
 from flet import Control
 
 from components.app_header import AppHeader
 from components.banner_ad import build_banner_ad
+from components.pill_dropdown import pill_dropdown
 from components.targets_card import TargetsCard
 from core import tokens
 from core.constants import (
     APP_NAME,
     EMAIL_FINGERPRINTS,
     ERR_INVALID_EMAIL,
+    ERR_INVALID_PHONE,
     MODE_EMAIL,
+    MODE_PHONE,
     MODE_USERNAME,
     MSG_OFFLINE,
     MSG_SEARCH_OFFLINE,
+    PHONE_CONCURRENCY_RANGE,
+    PHONE_TIMEOUT_RANGE,
     STORAGE_EMAIL_FINGERPRINT,
     STORAGE_EMAIL_TIMEOUT,
     STORAGE_EXCLUSIONS,
     STORAGE_HISTORY,
     STORAGE_NO_PASSWORD_RECOVERY,
     STORAGE_NSFW,
+    STORAGE_PHONE_ALLOW_LOUD,
+    STORAGE_PHONE_CATEGORIES,
+    STORAGE_PHONE_CONCURRENCY,
+    STORAGE_PHONE_MODULES,
+    STORAGE_PHONE_REGION,
+    STORAGE_PHONE_TIMEOUT,
     STORAGE_RECURSIVE_SEARCH,
     STORAGE_SCAN_DEPTH,
     STORAGE_SEARCH_MODE,
@@ -48,6 +60,27 @@ from state.app_state import AppStateCtx
 from state.controller_ctx import ControllerMethodsCtx
 
 logger = logging.getLogger("HomeScreen")
+
+
+@lru_cache(maxsize=1)
+def _phone_region_options() -> tuple[list[str], dict[str, str]]:
+    """Region picker values/labels from the installed numbering-plan data."""
+    try:
+        import phonenumbers
+        import pycountry
+
+        codes = sorted(phonenumbers.SUPPORTED_REGIONS)
+    except Exception:
+        return [""], {"": "Auto (country code required)"}
+    labels = {"": "Auto (country code required)"}
+    for code in codes:
+        try:
+            country = pycountry.countries.get(alpha_2=code)
+            name = country.name if country is not None else code
+        except Exception:
+            name = code
+        labels[code] = f"{code} · {name}"
+    return ["", *codes], labels
 
 
 # ── Feature cards data ─────────────────────────────────────────────────
@@ -101,6 +134,38 @@ def _features_email(total: int) -> list[dict]:
             "desc": "Social media, mail providers, programming, music, shopping, forums, jobs, and more.",
             "color": AppColors.PRIMARY_LIGHT,
         },
+    ]
+
+
+def _features_phone(count: int) -> list[dict]:
+    checks = f"{count} platform checks" if count else "platform checks"
+    return [
+        {
+            "icon": ft.Icons.PHONE_IPHONE_ROUNDED,
+            "title": "Phone Intelligence (Beta)",
+            "desc": "Validate the number and read its region, carrier, timezone, and line type offline.",
+            "color": AppColors.PRIMARY,
+        },
+        {
+            "icon": ft.Icons.RADAR_ROUNDED,
+            "title": f"{checks.capitalize()}",
+            "desc": "phonsint checks social, auth, shopping, and CRM platforms for registrations.",
+            "color": AppColors.PRIMARY_DARK,
+        },
+        {
+            "icon": ft.Icons.SHIELD_ROUNDED,
+            "title": "Silent by Default",
+            "desc": "Checks use pre-dispatch recovery endpoints — no SMS or push is sent to the number.",
+            "color": AppColors.PRIMARY_LIGHT,
+        },
+    ]
+
+
+def _steps_phone(count: int) -> list[tuple[str, str, str]]:
+    return [
+        ("1", "Enter", "Type a phone number with country code, or choose a region"),
+        ("2", "Scan", f"Run {count or 'all'} phonsint checks in parallel"),
+        ("3", "Review", "See registered platforms, metadata, and export the dossier"),
     ]
 
 
@@ -191,8 +256,15 @@ def _history_row(
 ) -> ft.Container:
     """Compact recent search row with mode icon."""
     is_email = mode == MODE_EMAIL or "@" in query
+    is_phone = mode == MODE_PHONE
     icon = (
-        ft.Icons.ALTERNATE_EMAIL_ROUNDED if is_email else ft.Icons.PERSON_SEARCH_ROUNDED
+        ft.Icons.PHONE_IPHONE_ROUNDED
+        if is_phone
+        else (
+            ft.Icons.ALTERNATE_EMAIL_ROUNDED
+            if is_email
+            else ft.Icons.PERSON_SEARCH_ROUNDED
+        )
     )
     return ft.Container(
         content=ft.Row(
@@ -348,6 +420,20 @@ def HomeScreen(banner: Control | None = None) -> Control:
 
     # Mode is driven by observable state so it persists across screens
     is_email_mode = state.search_mode == MODE_EMAIL
+    is_phone_mode = state.search_mode == MODE_PHONE
+    phone_checks = 0
+    phone_categories: list[str] = []
+    phone_modules: list[str] = []
+    if is_phone_mode:
+        try:
+            from services.job_registry import registry as phone_registry
+
+            phone_service = phone_registry.phone_service()
+            phone_checks = phone_service.module_count()
+            phone_categories = phone_service.categories()
+            phone_modules = phone_service.module_names()
+        except Exception:
+            phone_checks = 0
 
     from flet import context as flet_context
 
@@ -370,7 +456,11 @@ def HomeScreen(banner: Control | None = None) -> Control:
         state.search_progress = (
             state.email_progress
             if new_mode == MODE_EMAIL
-            else state.username_progress
+            else (
+                state.phone_progress
+                if new_mode == MODE_PHONE
+                else state.username_progress
+            )
         )
         state.results_tab = 0
         state.results_filter = ""
@@ -582,6 +672,20 @@ def HomeScreen(banner: Control | None = None) -> Control:
             if page:
                 show_snack(page, ERR_INVALID_EMAIL, bgcolor=AppColors.ERROR)
             return
+        if state.search_mode == MODE_PHONE:
+            from services.phone_service import normalize_phone
+
+            try:
+                normalize_phone(query, state.phone_region or None)
+            except (ValueError, RuntimeError) as exc:
+                page = _get_page()
+                if page:
+                    show_snack(
+                        page,
+                        str(exc) or ERR_INVALID_PHONE,
+                        bgcolor=AppColors.ERROR,
+                    )
+                return
 
         target_mode = state.search_mode
 
@@ -589,6 +693,10 @@ def HomeScreen(banner: Control | None = None) -> Control:
             controller.show_results()
             if target_mode == MODE_EMAIL:
                 await controller.start_email_search(query)
+            elif target_mode == MODE_PHONE:
+                await controller.start_phone_search(
+                    query, region=state.phone_region or None
+                )
             else:
                 await controller.start_search(query)
 
@@ -599,14 +707,27 @@ def HomeScreen(banner: Control | None = None) -> Control:
         set_search_query(value)
 
     def _maybe_switch_mode(value: str):
-        """Auto-switch mode on paste: email -> Email mode, plain username -> Username mode."""
+        """Auto-switch on paste only when the pasted value is unambiguous."""
         from services.email_service import validate_email
 
         val = value.strip()
         if not val:
             return
-        if state.search_mode == MODE_USERNAME and validate_email(val):
-            _switch_mode(MODE_EMAIL)
+        if val.startswith("+"):
+            if state.search_mode != MODE_PHONE:
+                _switch_mode(MODE_PHONE)
+        elif validate_email(val):
+            if state.search_mode != MODE_EMAIL:
+                _switch_mode(MODE_EMAIL)
+        elif state.search_mode == MODE_PHONE:
+            # A local-format number is valid in Phone mode when a region is
+            # selected; only leave Phone mode for a clearly non-number value.
+            numeric = sum(1 for char in val if char.isdigit())
+            is_local_number = numeric >= 7 and all(
+                char.isdigit() or char in " -()./" for char in val
+            )
+            if not is_local_number:
+                _switch_mode(MODE_USERNAME)
         elif state.search_mode == MODE_EMAIL and "@" not in val:
             _switch_mode(MODE_USERNAME)
 
@@ -626,7 +747,11 @@ def HomeScreen(banner: Control | None = None) -> Control:
 
     def _on_history_click(entry: dict):
         query = entry.get("query") or entry.get("username") or ""
-        mode = entry.get("mode") or (MODE_EMAIL if "@" in query else MODE_USERNAME)
+        mode = entry.get("mode") or (
+            MODE_EMAIL
+            if "@" in query
+            else (MODE_PHONE if query.startswith("+") else MODE_USERNAME)
+        )
         if not query:
             return
         if state.search_mode != mode:
@@ -643,6 +768,10 @@ def HomeScreen(banner: Control | None = None) -> Control:
         async def _run_hist():
             if mode == MODE_EMAIL:
                 await controller.start_email_search(query)
+            elif mode == MODE_PHONE:
+                await controller.start_phone_search(
+                    query, region=state.phone_region or None
+                )
             else:
                 await controller.start_search(query)
 
@@ -672,8 +801,220 @@ def HomeScreen(banner: Control | None = None) -> Control:
 
     is_dark = _is_dark()
 
+    def _on_phone_region(value: str):
+        state.phone_region = (value or "").strip().upper()
+        state.progress_version += 1
+
+        async def _save():
+            try:
+                from services.storage_service import get_storage
+
+                storage = get_storage(_get_page())
+                if state.phone_region:
+                    await storage.set(STORAGE_PHONE_REGION, state.phone_region)
+                else:
+                    await storage.delete(STORAGE_PHONE_REGION)
+            except Exception:
+                pass
+
+        asyncio.create_task(_save())
+
+    def _cycle_phone_timeout(e):
+        values = list(
+            range(PHONE_TIMEOUT_RANGE[0], PHONE_TIMEOUT_RANGE[1] + 1, 5)
+        )
+        current = int(getattr(state, "phone_timeout", 15))
+        next_value = (
+            values[(values.index(current) + 1) % len(values)]
+            if current in values
+            else values[0]
+        )
+        state.phone_timeout = next_value
+        state.progress_version += 1
+
+        async def _save():
+            try:
+                from services.storage_service import get_storage
+
+                await get_storage(_get_page()).set(
+                    STORAGE_PHONE_TIMEOUT, str(next_value)
+                )
+            except Exception:
+                pass
+
+        asyncio.create_task(_save())
+
+    def _cycle_phone_concurrency(e):
+        low, high = PHONE_CONCURRENCY_RANGE
+        values = list(range(low, high + 1))
+        current = int(getattr(state, "phone_concurrency", 5))
+        next_value = (
+            values[(values.index(current) + 1) % len(values)]
+            if current in values
+            else values[0]
+        )
+        state.phone_concurrency = next_value
+        state.progress_version += 1
+
+        async def _save():
+            try:
+                from services.storage_service import get_storage
+
+                await get_storage(_get_page()).set(
+                    STORAGE_PHONE_CONCURRENCY, str(next_value)
+                )
+            except Exception:
+                pass
+
+        asyncio.create_task(_save())
+
+    def _toggle_phone_loud(e):
+        new_val = not bool(getattr(state, "phone_allow_loud", False))
+        state.phone_allow_loud = new_val
+        state.progress_version += 1
+
+        async def _save():
+            try:
+                from services.storage_service import get_storage
+
+                await get_storage(_get_page()).set(
+                    STORAGE_PHONE_ALLOW_LOUD, "true" if new_val else "false"
+                )
+            except Exception:
+                pass
+
+        asyncio.create_task(_save())
+
+    def _next_phone_scope(options: list[str], selected) -> list[str]:
+        current = [str(item).strip() for item in (selected or []) if str(item).strip()]
+        if len(current) == 1:
+            match = next(
+                (item for item in options if item.lower() == current[0].lower()),
+                None,
+            )
+            if match is not None:
+                index = options.index(match) + 1
+                return [] if index >= len(options) else [options[index]]
+        return [options[0]] if options else []
+
+    def _phone_scope_label(prefix: str, selected) -> str:
+        current = [str(item).strip() for item in (selected or []) if str(item).strip()]
+        if not current:
+            return f"{prefix}: All"
+        if len(current) == 1:
+            label = current[0].replace("_", " ")
+            return f"{prefix}: {label if label.isupper() else label.title()}"
+        return f"{prefix}: {len(current)}"
+
+    def _cycle_phone_categories(e):
+        next_value = _next_phone_scope(
+            phone_categories, getattr(state, "phone_categories", None)
+        )
+        state.phone_categories = next_value
+        # A quick category choice replaces any module scope so the two chips
+        # cannot form an empty intersection.
+        state.phone_modules = []
+        state.progress_version += 1
+
+        async def _save():
+            try:
+                from services.storage_service import get_storage
+
+                storage = get_storage(_get_page())
+                if next_value:
+                    await storage.set(
+                        STORAGE_PHONE_CATEGORIES, ",".join(next_value)
+                    )
+                else:
+                    await storage.delete(STORAGE_PHONE_CATEGORIES)
+                await storage.delete(STORAGE_PHONE_MODULES)
+            except Exception:
+                pass
+
+        asyncio.create_task(_save())
+
+    def _cycle_phone_modules(e):
+        next_value = _next_phone_scope(
+            phone_modules, getattr(state, "phone_modules", None)
+        )
+        state.phone_modules = next_value
+        # A quick module choice replaces any category scope for the same reason.
+        state.phone_categories = []
+        state.progress_version += 1
+
+        async def _save():
+            try:
+                from services.storage_service import get_storage
+
+                storage = get_storage(_get_page())
+                if next_value:
+                    await storage.set(STORAGE_PHONE_MODULES, ",".join(next_value))
+                else:
+                    await storage.delete(STORAGE_PHONE_MODULES)
+                await storage.delete(STORAGE_PHONE_CATEGORIES)
+            except Exception:
+                pass
+
+        asyncio.create_task(_save())
+
     # Mode-aware category / quick settings chips
-    if is_email_mode:
+    if is_phone_mode:
+        region_values, region_labels = _phone_region_options()
+        chips = [
+            pill_dropdown(
+                "Region",
+                ft.Icons.PUBLIC_ROUNDED,
+                region_values,
+                state.phone_region or "",
+                _on_phone_region,
+                tooltip="Default region for numbers without a country code",
+                labels=region_labels,
+            ),
+            _category_chip(
+                icon=ft.Icons.CATEGORY_ROUNDED,
+                label=_phone_scope_label(
+                    "Category", getattr(state, "phone_categories", None)
+                ),
+                color=AppColors.PRIMARY,
+                is_active=bool(getattr(state, "phone_categories", None)),
+                on_click=_cycle_phone_categories,
+            ),
+            _category_chip(
+                icon=ft.Icons.EXTENSION_ROUNDED,
+                label=_phone_scope_label(
+                    "Modules", getattr(state, "phone_modules", None)
+                ),
+                color=AppColors.PRIMARY,
+                is_active=bool(getattr(state, "phone_modules", None)),
+                on_click=_cycle_phone_modules,
+            ),
+            _category_chip(
+                icon=ft.Icons.TIMER_OUTLINED,
+                label=f"{getattr(state, 'phone_timeout', 15)}s Timeout",
+                color=AppColors.PRIMARY,
+                is_active=True,
+                on_click=_cycle_phone_timeout,
+            ),
+            _category_chip(
+                icon=ft.Icons.SPEED_ROUNDED,
+                label=f"Concurrency: {getattr(state, 'phone_concurrency', 5)}",
+                color=AppColors.PRIMARY,
+                is_active=True,
+                on_click=_cycle_phone_concurrency,
+            ),
+            _category_chip(
+                icon=ft.Icons.CAMPAIGN_ROUNDED,
+                label="Loud checks: ON"
+                if getattr(state, "phone_allow_loud", False)
+                else "Loud checks: OFF",
+                color=AppColors.WARNING
+                if getattr(state, "phone_allow_loud", False)
+                else AppColors.GREY,
+                is_active=bool(getattr(state, "phone_allow_loud", False)),
+                on_click=_toggle_phone_loud,
+            ),
+        ]
+    elif is_email_mode:
         chips = [
             _category_chip(
                 icon=ft.Icons.TIMER_OUTLINED,
@@ -791,7 +1132,7 @@ def HomeScreen(banner: Control | None = None) -> Control:
         AppHeader(
             _get_page(),
             title=APP_NAME,
-            subtitle="Username & Email OSINT",
+            subtitle="Username, Email & Phone OSINT",
             on_settings=lambda e: (
                 controller.show_settings() if controller.show_settings else None
             ),
@@ -846,7 +1187,7 @@ def HomeScreen(banner: Control | None = None) -> Control:
                                             ft.Icons.PERSON_SEARCH_ROUNDED,
                                             size=16,
                                             color=ft.Colors.WHITE
-                                            if not is_email_mode
+                                            if not is_email_mode and not is_phone_mode
                                             else ft.Colors.ON_SURFACE_VARIANT,
                                         ),
                                         ft.Text(
@@ -854,7 +1195,7 @@ def HomeScreen(banner: Control | None = None) -> Control:
                                             size=12,
                                             weight=ft.FontWeight.BOLD,
                                             color=ft.Colors.WHITE
-                                            if not is_email_mode
+                                            if not is_email_mode and not is_phone_mode
                                             else ft.Colors.ON_SURFACE_VARIANT,
                                         ),
                                     ],
@@ -862,7 +1203,7 @@ def HomeScreen(banner: Control | None = None) -> Control:
                                     alignment=ft.MainAxisAlignment.CENTER,
                                 ),
                                 bgcolor=AppColors.PRIMARY
-                                if not is_email_mode
+                                if not is_email_mode and not is_phone_mode
                                 else ft.Colors.TRANSPARENT,
                                 border_radius=8,
                                 padding=ft.Padding(12, 6, 12, 6),
@@ -903,6 +1244,38 @@ def HomeScreen(banner: Control | None = None) -> Control:
                                 alignment=ft.Alignment.CENTER,
                                 on_click=lambda e: _switch_mode(MODE_EMAIL),
                             ),
+                            ft.Container(
+                                content=ft.Row(
+                                    [
+                                        ft.Icon(
+                                            ft.Icons.PHONE_IPHONE_ROUNDED,
+                                            size=16,
+                                            color=ft.Colors.WHITE
+                                            if is_phone_mode
+                                            else ft.Colors.ON_SURFACE_VARIANT,
+                                        ),
+                                        ft.Text(
+                                            "Phone Beta",
+                                            size=12,
+                                            weight=ft.FontWeight.BOLD,
+                                            color=ft.Colors.WHITE
+                                            if is_phone_mode
+                                            else ft.Colors.ON_SURFACE_VARIANT,
+                                        ),
+                                    ],
+                                    spacing=6,
+                                    alignment=ft.MainAxisAlignment.CENTER,
+                                ),
+                                bgcolor=AppColors.PRIMARY
+                                if is_phone_mode
+                                else ft.Colors.TRANSPARENT,
+                                border_radius=8,
+                                padding=ft.Padding(8, 6, 8, 6),
+                                ink=True,
+                                expand=True,
+                                alignment=ft.Alignment.CENTER,
+                                on_click=lambda e: _switch_mode(MODE_PHONE),
+                            ),
                         ],
                         spacing=4,
                     ),
@@ -914,18 +1287,26 @@ def HomeScreen(banner: Control | None = None) -> Control:
                 content=ft.SearchBar(
                     value=search_query,
                     bar_hint_text=(
-                        (
-                            f"Enter email to check {state.email_total_modules:,} platforms..."
-                            if state.email_total_modules
-                            else "Enter email to check every platform..."
+                        "Enter phone (+234…) — or choose a region"
+                        if is_phone_mode
+                        else (
+                            (
+                                f"Enter email to check {state.email_total_modules:,} platforms..."
+                                if state.email_total_modules
+                                else "Enter email to check every platform..."
+                            )
+                            if is_email_mode
+                            else "Enter username (tip: user{?}name → 3 variants)..."
                         )
-                        if is_email_mode
-                        else "Enter username (tip: user{?}name → 3 variants)..."
                     ),
                     bar_leading=ft.Icon(
-                        ft.Icons.ALTERNATE_EMAIL_ROUNDED
-                        if is_email_mode
-                        else ft.Icons.SEARCH_ROUNDED,
+                        ft.Icons.PHONE_IPHONE_ROUNDED
+                        if is_phone_mode
+                        else (
+                            ft.Icons.ALTERNATE_EMAIL_ROUNDED
+                            if is_email_mode
+                            else ft.Icons.SEARCH_ROUNDED
+                        ),
                         color=AppColors.PRIMARY,
                     ),
                     bar_trailing=[
@@ -972,9 +1353,13 @@ def HomeScreen(banner: Control | None = None) -> Control:
                                 font_family="Outfit",
                             ),
                             leading=ft.Icon(
-                                ft.Icons.ALTERNATE_EMAIL_ROUNDED
-                                if is_email_mode
-                                else ft.Icons.HISTORY_ROUNDED,
+                                ft.Icons.PHONE_IPHONE_ROUNDED
+                                if is_phone_mode
+                                else (
+                                    ft.Icons.ALTERNATE_EMAIL_ROUNDED
+                                    if is_email_mode
+                                    else ft.Icons.HISTORY_ROUNDED
+                                ),
                                 size=16,
                                 color=AppColors.PRIMARY,
                             ),
@@ -1011,7 +1396,7 @@ def HomeScreen(banner: Control | None = None) -> Control:
                     on_open=lambda e: controller.show_sites(),
                     page=_get_page(),
                 ),
-                visible=not is_email_mode,
+                visible=not is_email_mode and not is_phone_mode,
             ),
             # Category / Quick Setting Chips — single horizontal track that
             # scrolls on narrow screens (never wraps to a second line).
@@ -1037,16 +1422,24 @@ def HomeScreen(banner: Control | None = None) -> Control:
                             content=ft.Row(
                                 [
                                     ft.Icon(
-                                        ft.Icons.ALTERNATE_EMAIL_ROUNDED
-                                        if is_email_mode
-                                        else ft.Icons.SEARCH_ROUNDED,
+                                        ft.Icons.PHONE_IPHONE_ROUNDED
+                                        if is_phone_mode
+                                        else (
+                                            ft.Icons.ALTERNATE_EMAIL_ROUNDED
+                                            if is_email_mode
+                                            else ft.Icons.SEARCH_ROUNDED
+                                        ),
                                         size=tokens.ICON_MD,
                                         color=ft.Colors.WHITE,
                                     ),
                                     ft.Text(
-                                        "Search Emails"
-                                        if is_email_mode
-                                        else "Search Networks",
+                                        "Scan Phone"
+                                        if is_phone_mode
+                                        else (
+                                            "Search Emails"
+                                            if is_email_mode
+                                            else "Search Networks"
+                                        ),
                                         size=tokens.FONT_MD,
                                         weight=ft.FontWeight.W_600,
                                         color=ft.Colors.WHITE,
@@ -1125,9 +1518,13 @@ def HomeScreen(banner: Control | None = None) -> Control:
                 content=ft.Column(
                     [
                         ft.Text(
-                            "What Sherlock Can Do"
-                            if not is_email_mode
-                            else "Email Intelligence",
+                            "Phone Intelligence"
+                            if is_phone_mode
+                            else (
+                                "What Sherlock Can Do"
+                                if not is_email_mode
+                                else "Email Intelligence"
+                            ),
                             size=tokens.FONT_SM,
                             weight=ft.FontWeight.W_600,
                             font_family="Outfit",
@@ -1141,9 +1538,13 @@ def HomeScreen(banner: Control | None = None) -> Control:
                                 margin=ft.Margin(0, 0, 0, tokens.SPACE_SM),
                             )
                             for f in (
-                                _features_email(state.email_total_modules)
-                                if is_email_mode
-                                else _features_username(state.sites_total)
+                                _features_phone(phone_checks)
+                                if is_phone_mode
+                                else (
+                                    _features_email(state.email_total_modules)
+                                    if is_email_mode
+                                    else _features_username(state.sites_total)
+                                )
                             )
                         ],
                     ],
@@ -1169,9 +1570,13 @@ def HomeScreen(banner: Control | None = None) -> Control:
                         *[
                             _step_row(n, t, d)
                             for n, t, d in (
-                                _steps_email(state.email_total_modules)
-                                if is_email_mode
-                                else _steps_username(state.sites_total)
+                                _steps_phone(phone_checks)
+                                if is_phone_mode
+                                else (
+                                    _steps_email(state.email_total_modules)
+                                    if is_email_mode
+                                    else _steps_username(state.sites_total)
+                                )
                             )
                         ],
                     ],

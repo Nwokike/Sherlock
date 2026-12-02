@@ -16,7 +16,7 @@ from components.app_header import AppHeader
 from components.banner_ad import build_banner_ad
 from components.empty_state import EmptyState
 from core import tokens
-from core.constants import MODE_EMAIL, MODE_USERNAME, STORAGE_HISTORY
+from core.constants import MODE_EMAIL, MODE_PHONE, MODE_USERNAME, STORAGE_HISTORY
 from core.notify import show_snack
 from core.theme import AppColors
 from state.app_state import AppStateCtx
@@ -130,7 +130,11 @@ def HistoryScreen(banner: Control | None = None) -> Control:
 
     def _on_open_history(entry: dict):
         query = entry.get("query") or entry.get("username", "")
-        mode = entry.get("mode") or (MODE_EMAIL if "@" in query else MODE_USERNAME)
+        mode = entry.get("mode") or (
+            MODE_EMAIL
+            if "@" in query
+            else (MODE_PHONE if query.startswith("+") else MODE_USERNAME)
+        )
         if not query:
             return
         if controller.open_cached_result and controller.open_cached_result(query, mode):
@@ -139,7 +143,11 @@ def HistoryScreen(banner: Control | None = None) -> Control:
 
     def _on_re_search(entry: dict):
         query = entry.get("query") or entry.get("username", "")
-        mode = entry.get("mode") or (MODE_EMAIL if "@" in query else MODE_USERNAME)
+        mode = entry.get("mode") or (
+            MODE_EMAIL
+            if "@" in query
+            else (MODE_PHONE if query.startswith("+") else MODE_USERNAME)
+        )
         if not query:
             return
         state.search_mode = mode
@@ -148,6 +156,10 @@ def HistoryScreen(banner: Control | None = None) -> Control:
         async def _search():
             if mode == MODE_EMAIL:
                 await controller.start_email_search(query)
+            elif mode == MODE_PHONE:
+                await controller.start_phone_search(
+                    query, region=state.phone_region or None
+                )
             else:
                 await controller.start_search(query)
 
@@ -166,11 +178,16 @@ def HistoryScreen(banner: Control | None = None) -> Control:
         # started (fresh load vs in-app searches).
         for entry in history:
             query = entry.get("query") or entry.get("username", "")
-            mode = entry.get("mode") or (MODE_EMAIL if "@" in query else MODE_USERNAME)
+            mode = entry.get("mode") or (
+            MODE_EMAIL
+            if "@" in query
+            else (MODE_PHONE if query.startswith("+") else MODE_USERNAME)
+        )
             found = entry.get("found", 0)
             total = entry.get("total", 0)
             ts = entry.get("timestamp", "")
             is_email = mode == MODE_EMAIL
+            is_phone = mode == MODE_PHONE
 
             dismiss_bg = ft.Container(
                 content=ft.Row(
@@ -189,9 +206,13 @@ def HistoryScreen(banner: Control | None = None) -> Control:
                     controls=[
                         ft.Container(
                             content=ft.Icon(
-                                ft.Icons.ALTERNATE_EMAIL_ROUNDED
-                                if is_email
-                                else ft.Icons.PERSON_SEARCH_ROUNDED,
+                                ft.Icons.PHONE_IPHONE_ROUNDED
+                                if is_phone
+                                else (
+                                    ft.Icons.ALTERNATE_EMAIL_ROUNDED
+                                    if is_email
+                                    else ft.Icons.PERSON_SEARCH_ROUNDED
+                                ),
                                 size=tokens.ICON_MD,
                                 color=ft.Colors.PRIMARY,
                             ),
@@ -228,7 +249,9 @@ def HistoryScreen(banner: Control | None = None) -> Control:
                                             ),
                                         ),
                                         ft.Text(
-                                            "Email" if is_email else "Username",
+                                            "Email"
+                                            if is_email
+                                            else ("Phone" if is_phone else "Username"),
                                             size=tokens.FONT_XS,
                                             color=ft.Colors.PRIMARY,
                                             weight=ft.FontWeight.W_500,

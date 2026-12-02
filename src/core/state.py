@@ -73,15 +73,25 @@ class AppState:
     search_targets: list[str] | None = None
     target_results: dict | None = None  # {username: SearchProgress}
     search_progress: object | None = None  # SearchProgress | None — keep untyped
-    # Per-mode live slots. Username and email run on separate engines, so a
-    # username scan and an email scan may be live at the same time; the same
-    # mode cannot run twice. `search_progress` mirrors whichever slot the
-    # currently viewed mode owns.
+    # Per-mode live slots. Username, email and phone run on separate engines,
+    # so scans may be live at the same time; the same mode cannot run twice.
+    # `search_progress` mirrors whichever slot the currently viewed mode owns.
     username_progress: object | None = None
     email_progress: object | None = None
+    phone_progress: object | None = None
     username_searching: bool = False
     email_searching: bool = False
+    phone_searching: bool = False
     email_current: str = ""
+    phone_current: str = ""
+    phone_region: str = ""
+    phone_timeout: int = 15
+    phone_concurrency: int = 5
+    phone_allow_loud: bool = False
+    # Empty = every installed phonsint category/module. Values are persisted
+    # user scopes, never hidden caps.
+    phone_categories: list | None = None
+    phone_modules: list | None = None
     progress_version: int = 0
     # Notification/deep-link intent consumed by AppShell after a new page
     # mounts. Kept process-global so an activity recreation lands on the
@@ -300,6 +310,8 @@ class AppState:
         self.ignore_ids = []
         self.include_tags = []
         self.exclude_tags = []
+        self.phone_categories = []
+        self.phone_modules = []
 
     def set_cached_result(self, mode: str, query: str, data: dict) -> None:
         """Store a result snapshot — every query is kept, no eviction."""
@@ -326,9 +338,12 @@ class AppState:
         self.search_progress = None
         self.username_progress = None
         self.email_progress = None
+        self.phone_progress = None
         self.username_searching = False
         self.email_searching = False
+        self.phone_searching = False
         self.email_current = ""
+        self.phone_current = ""
         self.progress_version = 0
         self.search_error = None
         self.active_username = ""

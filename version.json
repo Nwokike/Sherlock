@@ -1,9 +1,9 @@
 {
-  "build_number": 14,
-  "version": "2.3.1",
+  "build_number": 15,
+  "version": "2.4.0",
   "type": "update",
-  "title": "Sherlock 2.3.1 is here!",
-  "release_notes": "### 🛠️ Export & Viewer Fixes\n• PDF Intelligence Dossier saves again — a corrupt cached avatar is detected, discarded and skipped instead of aborting the report\n• Identity Network Analysis scrolls properly on phones, so hubs and communities are no longer cut off\n• Interactive graph viewer works on Android: pyvis templates load from the packaged zip and the graph opens through a local loopback link instead of a file:// URI\n• Email export no longer offers PDF/XMind (username-only); the email graph targets the email address with no phantom Unknown account\n• XMind category sheets generate cleanly without the addSheet warning\n\n### 🌐 Everything from 2.3.0\n• 11,000+ platforms from the live Maigret database, with the exact current count shown in the app\n• Every returned field in dossiers, cards, PDF/HTML/Markdown, XMind and graph reports\n• Username and email scans can run together; background jobs, stacked notifications and the persistent summary\n• AI Analysis through the built-in LM Router, with only active models in the picker\n",
+  "title": "Sherlock 2.4.0 is here!",
+  "release_notes": "• New Phone mode (beta): silent account checks with masked email, display name, profile photo and regional datacenter hints\n• Phone results, history, cached reopen, exports and the shade notification are fully wired\n• Email checks retry through rate limits and render recovery details; TLS fingerprint bumped to chrome150\n• Every option verified against the engines: no dead settings\n",
   "mandatory": false,
   "github_url": "https://github.com/Nwokike/Sherlock/releases/latest",
   "playstore_url": "https://play.google.com/store/apps/details?id=ng.kiri.sherlock"

@@ -61,7 +61,6 @@ from core.constants import (
     STORAGE_NO_PASSWORD_RECOVERY,
     STORAGE_NSFW,
     STORAGE_PERMUTE,
-    STORAGE_PHONE_ALLOW_LOUD,
     STORAGE_PHONE_CATEGORIES,
     STORAGE_PHONE_CONCURRENCY,
     STORAGE_PHONE_MODULES,
@@ -431,12 +430,6 @@ def SettingsScreen(banner: Control | None = None) -> Control:
         state.phone_concurrency = clamp_range(int(val), PHONE_CONCURRENCY_RANGE)
         asyncio.create_task(
             _persist(STORAGE_PHONE_CONCURRENCY, str(state.phone_concurrency))
-        )
-
-    def _toggle_phone_loud(val: bool):
-        state.phone_allow_loud = bool(val)
-        asyncio.create_task(
-            _persist(STORAGE_PHONE_ALLOW_LOUD, "true" if val else "false")
         )
 
     def _on_phone_region(val: str):
@@ -1261,20 +1254,6 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                     on_change=lambda e: _on_phone_concurrency_change(
                         str(int(e.control.value))
                     ),
-                ),
-            ),
-            ft.Divider(
-                height=1,
-                color=ft.Colors.with_opacity(tokens.OPACITY_SUBTLE, ft.Colors.OUTLINE),
-            ),
-            _setting_row(
-                ft.Icons.CAMPAIGN_ROUNDED,
-                "Allow Loud Checks",
-                "Run validators that may alert the target. Current phonsint modules are silent; future loud modules are skipped by default.",
-                ft.Switch(
-                    value=bool(getattr(state, "phone_allow_loud", False)),
-                    on_change=lambda e: _toggle_phone_loud(e.control.value),
-                    active_color=ft.Colors.ERROR,
                 ),
             ),
         ]
@@ -2203,7 +2182,7 @@ def SettingsScreen(banner: Control | None = None) -> Control:
             build_banner_ad(),
             SectionHeader("EMAIL INTELLIGENCE"),
             email_card,
-            SectionHeader("PHONE INTELLIGENCE (BETA)"),
+            SectionHeader("PHONE INTELLIGENCE", badge=True),
             phone_card,
             SectionHeader("NETWORK & PROXY"),
             network_card,
@@ -2234,7 +2213,6 @@ def SettingsScreen(banner: Control | None = None) -> Control:
             page,
             title="Settings",
             subtitle="Preferences & site database",
-            show_settings=False,
         ),
     ]
     if banner:

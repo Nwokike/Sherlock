@@ -13,6 +13,7 @@ import logging
 import flet as ft
 from flet import Control
 
+from components.beta_badge import beta_badge
 from core import tokens
 from core.constants import STORAGE_ONBOARDING_DONE
 from core.platform_services import haptic
@@ -36,9 +37,10 @@ _SLIDES = [
         "icon": ft.Icons.ALTERNATE_EMAIL_ROUNDED,
         "color": AppColors.ACCENT,
         "title": "Email & Phone\nOSINT Made Easy",
+        "badge": True,
         "body": (
             "Switch to Email mode to check every platform at once, or Phone "
-            "mode (beta) to validate a number and run phonsint's silent platform "
+            "mode to validate a number and run phonsint's silent platform "
             "checks. Uncover recovery hints, names, and more."
         ),
     },
@@ -67,6 +69,25 @@ def _build_slide(s: dict) -> ft.Column:
     else:
         icon_content = ft.Icon(s["icon"], size=tokens.ICON_FEATURE, color=s["color"])
         bg_color = ft.Colors.with_opacity(tokens.OPACITY_LIGHT, s["color"])
+    title = ft.Text(
+        s["title"],
+        size=tokens.FONT_XXL,
+        weight=ft.FontWeight.W_800,
+        text_align=ft.TextAlign.CENTER,
+        color=ft.Colors.ON_SURFACE,
+        font_family="Outfit",
+    )
+    title_control: ft.Control = (
+        ft.Row(
+            [title, beta_badge()],
+            spacing=tokens.SPACE_SM,
+            alignment=ft.MainAxisAlignment.CENTER,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            wrap=True,
+        )
+        if s.get("badge")
+        else title
+    )
     return ft.Column(
         [
             ft.Container(
@@ -78,14 +99,7 @@ def _build_slide(s: dict) -> ft.Column:
                 alignment=ft.Alignment.CENTER,
             ),
             ft.Container(height=tokens.SPACE_XL),
-            ft.Text(
-                s["title"],
-                size=tokens.FONT_XXL,
-                weight=ft.FontWeight.W_800,
-                text_align=ft.TextAlign.CENTER,
-                color=ft.Colors.ON_SURFACE,
-                font_family="Outfit",
-            ),
+            title_control,
             ft.Container(height=tokens.SPACE_MD),
             ft.Text(
                 s["body"],

@@ -36,7 +36,6 @@ try:
         find_category,
         get_scan_func,
         get_site_name,
-        is_loud,
     )
     from phonsint.core.impersonate import set_global_proxy, set_global_timeout
     from phonsint.core.parser import PhoneInfo
@@ -45,7 +44,6 @@ try:
 except ImportError:  # pragma: no cover - reported by is_available
     phonsint = None
     find_category = get_scan_func = get_site_name = None
-    is_loud = None
     set_global_proxy = set_global_timeout = None
     PhoneInfo = None
     _PHONSINT_AVAILABLE = False
@@ -523,7 +521,6 @@ class PhoneService:
         on_progress: Callable[[PhoneSearchProgress], None] | None = None,
         timeout: float = 15.0,
         concurrency: int = 5,
-        allow_loud: bool = False,
         proxy: str = "",
         categories: str | list[str] | tuple[str, ...] | None = None,
         modules: str | list[str] | tuple[str, ...] | None = None,
@@ -547,7 +544,6 @@ class PhoneService:
             on_progress,
             timeout,
             concurrency,
-            allow_loud,
             proxy,
             categories,
             modules,
@@ -563,7 +559,6 @@ class PhoneService:
         on_progress: Callable[[PhoneSearchProgress], None] | None,
         timeout: float,
         concurrency: int,
-        allow_loud: bool,
         proxy: str,
         categories: str | list[str] | tuple[str, ...] | None,
         modules_filter: str | list[str] | tuple[str, ...] | None,
@@ -614,19 +609,6 @@ class PhoneService:
                 if cancel_event.is_set():
                     return
                 site_name = get_site_name(module)
-                if not allow_loud and is_loud(site_name):
-                    _append(
-                        progress,
-                        PhoneResult(
-                            platform=site_name,
-                            category=category,
-                            status="Skipped",
-                            phone=metadata.e164,
-                            reason="Skipped because it may alert the target",
-                        ),
-                        on_progress,
-                    )
-                    return
                 func = get_scan_func(module)
                 if func is None:
                     _append(

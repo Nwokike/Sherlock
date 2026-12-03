@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -29,6 +30,7 @@ class Job:
     started: float = 0.0
     status: str = "running"
     extra: dict = field(default_factory=dict)
+    job_id: str = field(default_factory=lambda: uuid.uuid4().hex)
 
 
 class JobRegistry:
@@ -194,6 +196,13 @@ class JobRegistry:
             if job is None or job.status != "running":
                 return None
             return job.task
+
+    def current_id(self, mode: str) -> str | None:
+        with self._lock:
+            job = self._jobs.get(mode)
+            if job is None or job.status != "running":
+                return None
+            return job.job_id
 
     def reset_for_tests(self) -> None:
         with self._lock:

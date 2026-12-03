@@ -475,7 +475,7 @@ def _phone_dossier(
             "This platform reports the number as not registered."
             if status in ("Available", "Illegal")
             else (
-                "This check was skipped by the current loud-check setting."
+                "This check was skipped."
                 if status == "Skipped"
                 else "The platform check could not complete."
             )

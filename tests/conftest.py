@@ -100,7 +100,6 @@ def _reset_search_flags():
     state.phone_region = ""
     state.phone_timeout = 15
     state.phone_concurrency = 5
-    state.phone_allow_loud = False
     state.phone_categories = []
     state.phone_modules = []
     state.search_error = None
@@ -119,8 +118,9 @@ def _reset_search_flags():
     state.results_tab = 0
     state.results_filter = ""
     state.filter_reset_version = 0
-    from services import notification_service
+    from services import job_descriptor, notification_service
 
+    job_descriptor._lock = asyncio.Lock()
     notification_service.center._service = None
     notification_service.center._epoch = 0
     notification_service.center._destroyed = False

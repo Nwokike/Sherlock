@@ -253,3 +253,7 @@ class TestAppHeader:
         texts = list(walk_texts(tree))
         assert any("History" in (t.value or "") for t in texts)
         assert any("Past searches" in (t.value or "") for t in texts)
+        assert not any(
+            (getattr(button, "tooltip", "") or "").lower() == "settings"
+            for button in walk_buttons(tree)
+        )

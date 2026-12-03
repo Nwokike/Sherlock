@@ -922,6 +922,10 @@ class NotificationCenter:
 
     def on_action(self, action_id: str, payload: str | None) -> None:
         if action_id == "cancel_all":
+            job_ids = {
+                mode: registry.current_id(mode)
+                for mode in ("username", "email", "phone")
+            }
             for mode in ("username", "email", "phone", "ai"):
                 registry.cancel(mode)
             try:
@@ -929,7 +933,11 @@ class NotificationCenter:
                 asyncio.create_task(self.cancelled("email"))
                 asyncio.create_task(self.cancelled("phone"))
                 asyncio.create_task(self.cancelled("ai"))
-                asyncio.create_task(_clear_job_descriptor())
+                for mode, job_id in job_ids.items():
+                    if job_id:
+                        asyncio.create_task(
+                            _clear_job_descriptor(mode, job_id=job_id)
+                        )
             except Exception:
                 pass
             return
@@ -939,23 +947,34 @@ class NotificationCenter:
         if parsed is None:
             return
         mode, _target = parsed
+        cutoff = time.time()
+        job = registry.get(mode)
+        job_id = job.job_id if job is not None else None
         if registry.cancel(mode):
             try:
                 asyncio.create_task(self.cancelled(mode))
-                asyncio.create_task(_clear_job_descriptor(mode))
+                asyncio.create_task(
+                    _clear_job_descriptor(
+                        mode, job_id=job_id, before=cutoff
+                    )
+                )
             except Exception:
                 pass
 
 
-async def _clear_job_descriptor(mode: str | None = None) -> None:
-    from core.constants import STORAGE_ACTIVE_JOB
+async def _clear_job_descriptor(
+    mode: str | None = None,
+    *,
+    job_id: str | None = None,
+    before: float | None = None,
+) -> None:
+    from services import job_descriptor
     from services.storage_service import get_storage
 
     try:
-        storage = get_storage()
-        modes = (mode,) if mode else ("username", "email", "phone")
-        for item in modes:
-            await storage.delete(f"{STORAGE_ACTIVE_JOB}_{item}")
+        await job_descriptor.clear(
+            get_storage(), mode, job_id=job_id, before=before
+        )
     except Exception:
         pass
 

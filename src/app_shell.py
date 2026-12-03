@@ -1455,10 +1455,6 @@ def AppShell() -> Control:
             set_active_tab(0)
 
     controller.handle_system_back = _system_back
-    controller.show_settings = lambda: (
-        set_active_view("dashboard"),
-        set_active_tab(2),
-    )
     controller.show_history = lambda: (
         set_active_view("dashboard"),
         set_active_tab(1),

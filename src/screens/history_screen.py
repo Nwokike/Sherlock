@@ -372,9 +372,6 @@ def HistoryScreen(banner: Control | None = None) -> Control:
             page,
             title="History",
             subtitle="Recent searches & targets",
-            on_settings=lambda e: (
-                controller.show_settings() if controller.show_settings else None
-            ),
             extra_actions=header_actions,
         ),
     ]

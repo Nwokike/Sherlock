@@ -303,20 +303,44 @@ def test_static_summary_waits_for_an_inflight_sync():
 def test_notification_cancel_clears_only_that_jobs_descriptor(monkeypatch):
     calls = []
 
-    async def _fake_clear(mode=None):
-        calls.append(mode)
+    async def _fake_clear(mode=None, *, job_id=None, before=None):
+        calls.append((mode, job_id))
 
     monkeypatch.setattr(ns, "_clear_job_descriptor", _fake_clear)
 
     async def scenario():
         ns.center._service = None
         registry.begin("username", "alice", object())
-        registry.begin("phone", "+2348031234567", object())
+        phone_job = registry.begin("phone", "+2348031234567", object())
         ns.center.on_action(
             "cancel", ns.intent_for("phone", "+2348031234567")
         )
         await asyncio.sleep(0)
-        assert calls == ["phone"]
+        assert calls == [("phone", phone_job.job_id)]
+
+    asyncio.run(scenario())
+
+
+def test_notification_cancel_all_clears_each_jobs_own_descriptor(monkeypatch):
+    calls = []
+
+    async def _fake_clear(mode=None, *, job_id=None, before=None):
+        calls.append((mode, job_id))
+
+    monkeypatch.setattr(ns, "_clear_job_descriptor", _fake_clear)
+
+    async def scenario():
+        ns.center._service = None
+        username_job = registry.begin("username", "alice", object())
+        email_job = registry.begin("email", "a@b.co", object())
+        phone_job = registry.begin("phone", "+2348031234567", object())
+        ns.center.on_action("cancel_all", None)
+        await asyncio.sleep(0)
+        assert set(calls) == {
+            ("username", username_job.job_id),
+            ("email", email_job.job_id),
+            ("phone", phone_job.job_id),
+        }
 
     asyncio.run(scenario())
 

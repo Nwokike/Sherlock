@@ -84,7 +84,6 @@ LEGACY_STORAGE_AI_MODEL = "sherlock_openai_model"
 STORAGE_PHONE_REGION = "sherlock_phone_region"
 STORAGE_PHONE_TIMEOUT = "sherlock_phone_timeout"
 STORAGE_PHONE_CONCURRENCY = "sherlock_phone_concurrency"
-STORAGE_PHONE_ALLOW_LOUD = "sherlock_phone_allow_loud"
 STORAGE_PHONE_CATEGORIES = "sherlock_phone_categories"
 STORAGE_PHONE_MODULES = "sherlock_phone_modules"
 

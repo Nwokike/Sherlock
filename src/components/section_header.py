@@ -3,18 +3,29 @@
 import flet as ft
 from flet import Control
 
+from components.beta_badge import beta_badge
 from core import tokens
 
 
-def SectionHeader(text: str) -> Control:
+def SectionHeader(text: str, badge: bool = False) -> Control:
+    label = ft.Text(
+        text,
+        size=tokens.FONT_SM,
+        weight=ft.FontWeight.W_700,
+        color=ft.Colors.PRIMARY,
+        style=ft.TextStyle(letter_spacing=1),
+    )
+    content: Control = (
+        ft.Row(
+            [label, beta_badge()],
+            spacing=tokens.SPACE_SM,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
+        if badge
+        else label
+    )
     return ft.Container(
-        content=ft.Text(
-            text,
-            size=tokens.FONT_SM,
-            weight=ft.FontWeight.W_700,
-            color=ft.Colors.PRIMARY,
-            style=ft.TextStyle(letter_spacing=1),
-        ),
+        content=content,
         padding=ft.Padding(
             left=tokens.SPACE_LG,
             right=tokens.SPACE_LG,

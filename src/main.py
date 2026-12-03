@@ -45,7 +45,6 @@ from core.constants import (
     PHONE_CONCURRENCY_RANGE,
     PHONE_TIMEOUT_RANGE,
     REQUEST_TIMEOUT_RANGE,
-    STORAGE_ACTIVE_JOB,
     STORAGE_AI_MODEL,
     STORAGE_AUTO_DISABLE,
     STORAGE_CACHED_RESULTS,
@@ -76,7 +75,6 @@ from core.constants import (
     STORAGE_NSFW,
     STORAGE_ONBOARDING_DONE,
     STORAGE_PERMUTE,
-    STORAGE_PHONE_ALLOW_LOUD,
     STORAGE_PHONE_CATEGORIES,
     STORAGE_PHONE_CONCURRENCY,
     STORAGE_PHONE_MODULES,
@@ -97,6 +95,7 @@ from core.constants import (
 from core.logger_handler import in_memory_log_handler
 from core.state import state
 from core.theme import AppTheme
+from services import job_descriptor
 from services.ad_service import AdService
 from services.email_service import EmailResult, EmailSearchProgress, EmailService
 from services.enrich_service import EnrichService
@@ -320,11 +319,11 @@ class AppController:
             pass
         logger.info("KILL %s → all scan activity stopped", reason)
 
-    def _after_cached_kill(self, mode: str) -> None:
+    def _after_cached_kill(self, mode: str, job_id: str | None = None) -> None:
         """Finish bookkeeping for a scan stopped by opening cached results."""
         try:
             asyncio.create_task(center.cancelled(mode))
-            asyncio.create_task(self._clear_active_job(mode))
+            asyncio.create_task(self._clear_active_job(mode, job_id=job_id))
         except Exception:
             pass
 
@@ -750,9 +749,6 @@ class AppController:
                     state.phone_concurrency,
                     PHONE_CONCURRENCY_RANGE,
                 )
-            phone_loud_raw = await self.storage.get(STORAGE_PHONE_ALLOW_LOUD)
-            if phone_loud_raw is not None:
-                state.phone_allow_loud = phone_loud_raw == "true"
             state.phone_categories = self._split_tags(
                 await self.storage.get(STORAGE_PHONE_CATEGORIES)
             )
@@ -903,33 +899,42 @@ class AppController:
 
     @staticmethod
     def _active_job_key(mode: str) -> str:
-        return f"{STORAGE_ACTIVE_JOB}_{mode}"
+        return job_descriptor.key_for(mode)
 
-    async def _persist_active_job(self, mode: str, target: str) -> None:
+    async def _persist_active_job(
+        self, mode: str, target: str, job_id: str
+    ) -> None:
         """Small per-mode descriptor so a cold start can report an interruption."""
         if not self.storage:
             return
         try:
-            await self.storage.set(
-                self._active_job_key(mode),
-                json.dumps({"mode": mode, "target": target, "started": time.time()}),
-            )
+            await job_descriptor.persist(self.storage, mode, target, job_id)
         except Exception as exc:
             logger.warning("Could not persist the active job: %s", exc)
 
-    async def _clear_active_job(self, mode: str | None = None) -> None:
-        if not self.storage:
-            return
-        modes = (
-            (mode,)
-            if mode
-            else (MODE_USERNAME, MODE_EMAIL, MODE_PHONE)
-        )
-        for item in modes:
+    def _clear_active_job(
+        self,
+        mode: str | None = None,
+        *,
+        job_id: str | None = None,
+        before: float | None = None,
+    ):
+        cutoff = time.time() if before is None else before
+        storage = self.storage
+        if not storage:
+            async def _noop() -> None:
+                return None
+            return _noop()
+
+        async def _clear() -> None:
             try:
-                await self.storage.delete(self._active_job_key(item))
+                await job_descriptor.clear(
+                    storage, mode, job_id=job_id, before=cutoff
+                )
             except Exception as exc:
                 logger.warning("Could not clear the active job: %s", exc)
+
+        return _clear()
 
     # --- Search -------------------------------------------------------
 
@@ -992,7 +997,8 @@ class AppController:
 
         # Only the username engine is replaced. An email scan is independent.
         self._kill_username_activity(f"username-search[{target_clean}]")
-        if registry.begin(MODE_USERNAME, target_clean, self.sherlock_service) is None:
+        job = registry.begin(MODE_USERNAME, target_clean, self.sherlock_service)
+        if job is None:
             state.search_mode = MODE_USERNAME
             state.search_progress = state.username_progress
             self._show_snack(
@@ -1028,7 +1034,9 @@ class AppController:
             state.search_progress = username_progress
         binding.notify()
         center.job_started(MODE_USERNAME, target_clean)
-        await self._persist_active_job(MODE_USERNAME, target_clean)
+        await self._persist_active_job(
+            MODE_USERNAME, target_clean, job.job_id
+        )
         logger.info(
             "WATCHDOG: username search START %r (total_sites pending)",
             target_clean,
@@ -1078,7 +1086,9 @@ class AppController:
                 username_progress.is_running = False
                 binding.notify()
                 registry.finish(MODE_USERNAME)
-                await self._clear_active_job(MODE_USERNAME)
+                await self._clear_active_job(
+                    MODE_USERNAME, job_id=job.job_id
+                )
                 return
 
             state.username_searching = False
@@ -1106,7 +1116,9 @@ class AppController:
             await self._apply_progress(result)
             binding.notify()
             registry.finish(MODE_USERNAME)
-            await self._clear_active_job(MODE_USERNAME)
+            await self._clear_active_job(
+                MODE_USERNAME, job_id=job.job_id
+            )
             await center.finish(
                 MODE_USERNAME,
                 username,
@@ -1149,7 +1161,9 @@ class AppController:
                 )
                 self._show_snack(msg, duration=10000)
                 registry.finish(MODE_USERNAME)
-                await self._clear_active_job(MODE_USERNAME)
+                await self._clear_active_job(
+                    MODE_USERNAME, job_id=job.job_id
+                )
                 await center.finish(
                     MODE_USERNAME,
                     username,
@@ -1365,6 +1379,7 @@ class AppController:
     def cancel_search(self) -> None:
         """Cancel the username scan, leaving an email scan untouched."""
         logger.info("CANCEL requested by user (username mode)")
+        job_id = registry.current_id(MODE_USERNAME)
         self._kill_username_activity("user-cancel[username]")
         target = state.username_progress
         if target:
@@ -1373,7 +1388,9 @@ class AppController:
         binding.notify()
         try:
             asyncio.create_task(center.cancelled(MODE_USERNAME))
-            asyncio.create_task(self._clear_active_job(MODE_USERNAME))
+            asyncio.create_task(
+                self._clear_active_job(MODE_USERNAME, job_id=job_id)
+            )
         except Exception:
             pass
         try:
@@ -1444,7 +1461,8 @@ class AppController:
 
         # Only the email engine is replaced. A username scan is independent.
         self._kill_email_activity(f"email-search[{email_clean}]")
-        if registry.begin(MODE_EMAIL, email_clean, self.email_service) is None:
+        job = registry.begin(MODE_EMAIL, email_clean, self.email_service)
+        if job is None:
             state.search_mode = MODE_EMAIL
             state.search_progress = state.email_progress
             self._show_snack(
@@ -1486,7 +1504,7 @@ class AppController:
                 state.search_progress = email_progress
         binding.notify()
         center.job_started(MODE_EMAIL, email_clean)
-        await self._persist_active_job(MODE_EMAIL, email_clean)
+        await self._persist_active_job(MODE_EMAIL, email_clean, job.job_id)
         logger.info("WATCHDOG: email search START %r", email_clean)
 
         # Interstitial on a full email search, not a single-platform re-check.
@@ -1526,7 +1544,7 @@ class AppController:
                 email_progress.is_running = False
                 binding.notify()
                 registry.finish(MODE_EMAIL)
-                await self._clear_active_job(MODE_EMAIL)
+                await self._clear_active_job(MODE_EMAIL, job_id=job.job_id)
                 return
 
             state.email_searching = False
@@ -1601,7 +1619,7 @@ class AppController:
                 binding.notify()
                 registry.finish(MODE_EMAIL)
                 module = next(iter(only_modules or []))
-                await self._clear_active_job(MODE_EMAIL)
+                await self._clear_active_job(MODE_EMAIL, job_id=job.job_id)
                 await center.finish(
                     MODE_EMAIL,
                     email.strip(),
@@ -1661,7 +1679,7 @@ class AppController:
             await self._apply_progress(result)
             binding.notify()
             registry.finish(MODE_EMAIL)
-            await self._clear_active_job(MODE_EMAIL)
+            await self._clear_active_job(MODE_EMAIL, job_id=job.job_id)
             await center.finish(
                 MODE_EMAIL,
                 email.strip(),
@@ -1684,7 +1702,7 @@ class AppController:
             logger.warning("Email search rejected: %s", ve)
             self._show_snack(str(ve))
             registry.finish(MODE_EMAIL)
-            await self._clear_active_job(MODE_EMAIL)
+            await self._clear_active_job(MODE_EMAIL, job_id=job.job_id)
             await center.finish(
                 MODE_EMAIL,
                 email.strip(),
@@ -1717,7 +1735,7 @@ class AppController:
             )
             self._show_snack(msg, duration=10000)
             registry.finish(MODE_EMAIL)
-            await self._clear_active_job(MODE_EMAIL)
+            await self._clear_active_job(MODE_EMAIL, job_id=job.job_id)
             await center.finish(
                 MODE_EMAIL,
                 email.strip(),
@@ -1729,6 +1747,7 @@ class AppController:
     def cancel_email_search(self) -> None:
         """Cancel the email scan, leaving a username scan untouched."""
         logger.info("CANCEL requested by user (email mode)")
+        job_id = registry.current_id(MODE_EMAIL)
         self._kill_email_activity("user-cancel[email]")
         target = state.email_progress
         if target:
@@ -1737,7 +1756,9 @@ class AppController:
         binding.notify()
         try:
             asyncio.create_task(center.cancelled(MODE_EMAIL))
-            asyncio.create_task(self._clear_active_job(MODE_EMAIL))
+            asyncio.create_task(
+                self._clear_active_job(MODE_EMAIL, job_id=job_id)
+            )
         except Exception:
             pass
         try:
@@ -1805,7 +1826,8 @@ class AppController:
             )
 
         self._kill_phone_activity(f"phone-search[{target_clean}]")
-        if registry.begin(MODE_PHONE, target_clean, self.phone_service) is None:
+        job = registry.begin(MODE_PHONE, target_clean, self.phone_service)
+        if job is None:
             state.search_mode = MODE_PHONE
             state.search_progress = state.phone_progress
             self._show_snack(
@@ -1830,7 +1852,7 @@ class AppController:
             state.search_progress = progress
         binding.notify()
         center.job_started(MODE_PHONE, target_clean)
-        await self._persist_active_job(MODE_PHONE, target_clean)
+        await self._persist_active_job(MODE_PHONE, target_clean, job.job_id)
         logger.info("WATCHDOG: phone search START %r", target_clean)
 
         if self.ad_service:
@@ -1847,7 +1869,6 @@ class AppController:
                 on_progress=self._progress_from_thread,
                 timeout=float(getattr(state, "phone_timeout", 15)),
                 concurrency=int(getattr(state, "phone_concurrency", 5)),
-                allow_loud=bool(getattr(state, "phone_allow_loud", False)),
                 proxy=getattr(state, "proxy_url", "") or "",
                 categories=list(getattr(state, "phone_categories", None) or []),
                 modules=list(getattr(state, "phone_modules", None) or []),
@@ -1862,7 +1883,7 @@ class AppController:
                 progress.is_running = False
                 binding.notify()
                 registry.finish(MODE_PHONE)
-                await self._clear_active_job(MODE_PHONE)
+                await self._clear_active_job(MODE_PHONE, job_id=job.job_id)
                 return
 
             state.phone_searching = False
@@ -1880,7 +1901,7 @@ class AppController:
             await self._apply_progress(result)
             binding.notify()
             registry.finish(MODE_PHONE)
-            await self._clear_active_job(MODE_PHONE)
+            await self._clear_active_job(MODE_PHONE, job_id=job.job_id)
             await center.finish(
                 MODE_PHONE,
                 target_clean,
@@ -1909,7 +1930,7 @@ class AppController:
                 self._show_snack(snack)
                 binding.notify()
                 registry.finish(MODE_PHONE)
-                await self._clear_active_job(MODE_PHONE)
+                await self._clear_active_job(MODE_PHONE, job_id=job.job_id)
                 await center.finish(
                     MODE_PHONE,
                     target_clean,
@@ -1921,6 +1942,7 @@ class AppController:
     def cancel_phone_search(self) -> None:
         """Cancel the phone scan, leaving username/email scans untouched."""
         logger.info("CANCEL requested by user (phone mode)")
+        job_id = registry.current_id(MODE_PHONE)
         self._kill_phone_activity("user-cancel[phone]")
         target = state.phone_progress
         if target:
@@ -1929,7 +1951,9 @@ class AppController:
         binding.notify()
         try:
             asyncio.create_task(center.cancelled(MODE_PHONE))
-            asyncio.create_task(self._clear_active_job(MODE_PHONE))
+            asyncio.create_task(
+                self._clear_active_job(MODE_PHONE, job_id=job_id)
+            )
         except Exception:
             pass
         try:
@@ -1975,14 +1999,17 @@ class AppController:
         # Opening a stored result replaces that mode's live view only. The
         # other mode runs on an independent engine and must keep scanning.
         if mode == MODE_USERNAME and state.username_searching:
+            job_id = registry.current_id(MODE_USERNAME)
             self._kill_username_activity(f"open-cached-result[{query}]")
-            self._after_cached_kill(MODE_USERNAME)
+            self._after_cached_kill(MODE_USERNAME, job_id)
         elif mode == MODE_EMAIL and state.email_searching:
+            job_id = registry.current_id(MODE_EMAIL)
             self._kill_email_activity(f"open-cached-result[{query}]")
-            self._after_cached_kill(MODE_EMAIL)
+            self._after_cached_kill(MODE_EMAIL, job_id)
         elif mode == MODE_PHONE and state.phone_searching:
+            job_id = registry.current_id(MODE_PHONE)
             self._kill_phone_activity(f"open-cached-result[{query}]")
-            self._after_cached_kill(MODE_PHONE)
+            self._after_cached_kill(MODE_PHONE, job_id)
         if not (
             state.username_searching
             or state.email_searching

@@ -1,14 +1,13 @@
 """AppHeader — single consistent header for every screen (MarkItDown / DDGS pattern).
 
 Top-left:  App icon + optional title/subtitle (History / Settings / Home).
-Top-right: Version chip + theme cycle (3 modes) + settings gear + screen-specific actions.
+Top-right: Version chip + theme cycle + screen-specific actions.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
 
 import flet as ft
 
@@ -100,8 +99,6 @@ def AppHeader(
     *,
     title: str | None = None,
     subtitle: str | None = None,
-    show_settings: bool = True,
-    on_settings: Callable | None = None,
     extra_actions: list[ft.Control] | None = None,
 ) -> ft.Container:
     """Standard unified header component across Home, History, and Settings."""
@@ -199,16 +196,6 @@ def AppHeader(
             tooltip="Toggle theme (Light / Dark / System)",
         )
     )
-
-    if show_settings:
-        right_controls.append(
-            ft.IconButton(
-                icon=ft.Icons.SETTINGS_ROUNDED,
-                icon_size=tokens.ICON_SM + 2,
-                on_click=on_settings,
-                tooltip="Settings",
-            )
-        )
 
     return ft.Container(
         content=ft.Row(

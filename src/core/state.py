@@ -87,7 +87,6 @@ class AppState:
     phone_region: str = ""
     phone_timeout: int = 15
     phone_concurrency: int = 5
-    phone_allow_loud: bool = False
     # Empty = every installed phonsint category/module. Values are persisted
     # user scopes, never hidden caps.
     phone_categories: list | None = None

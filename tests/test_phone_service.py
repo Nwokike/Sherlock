@@ -104,7 +104,7 @@ def test_phone_results_preserve_all_statuses(monkeypatch):
         ("Social", _fake_module("alpha", Result.taken(url="https://a"))),
         ("Social", _fake_module("beta", Result.available(url="https://b"))),
         ("Auth", _fake_module("gamma", Result.error("blocked"))),
-        ("CRM", _fake_module("delta", Result.skipped("loud"))),
+        ("CRM", _fake_module("delta", Result.skipped("not applicable"))),
     ]
     service = PhoneService()
     monkeypatch.setattr(service, "_load_phone_modules", lambda: modules)
@@ -121,28 +121,6 @@ def test_phone_results_preserve_all_statuses(monkeypatch):
         assert by_name["Gamma"].status == "Error"
         assert by_name["Delta"].status == "Skipped"
         assert by_name["Gamma"].reason == "blocked"
-
-    asyncio.run(scenario())
-
-
-def test_loud_module_setting_is_wired(monkeypatch):
-    from phonsint.core import helpers
-    from phonsint.core.result import Result
-
-    monkeypatch.setattr(helpers, "LOUD_MODULES", ["alpha"])
-    modules = [("Social", _fake_module("alpha", Result.taken()))]
-    service = PhoneService()
-    monkeypatch.setattr(service, "_load_phone_modules", lambda: modules)
-
-    async def scenario():
-        blocked = await service.search(
-            "+2348031234567", on_progress=lambda _p: None, timeout=2, allow_loud=False
-        )
-        assert blocked.results[0].status == "Skipped"
-        allowed = await service.search(
-            "+2348031234567", on_progress=lambda _p: None, timeout=2, allow_loud=True
-        )
-        assert allowed.results[0].status == "Claimed"
 
     asyncio.run(scenario())
 

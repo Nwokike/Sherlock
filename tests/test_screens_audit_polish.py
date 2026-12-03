@@ -1,7 +1,5 @@
 """Comprehensive tests for Screen-by-Screen audit polish, engine synchronization, and modern UI controls."""
 
-import asyncio
-
 import flet as ft
 from flet.components.component import Component, Renderer
 
@@ -399,11 +397,11 @@ def test_home_phone_mode_has_phone_workflow():
     state.phone_region = "NG"
     state.phone_timeout = 15
     state.phone_concurrency = 5
-    state.phone_allow_loud = False
     nodes = _mount_screen(lambda: HomeScreen())
     texts = _extract_texts(nodes)
     joined = "\n".join(texts)
-    assert "Phone Beta" in joined
+    assert "Phone" in joined
+    assert "BETA" in joined
     assert "Type a phone number with country code" in joined
     assert "Scan Phone" in joined
 
@@ -413,25 +411,26 @@ def test_home_phone_mode_has_phone_workflow():
         for node in nodes
         if isinstance(node, ft.Chip) and isinstance(node.label, ft.Text)
     ]
-    assert "Category: All" in chip_labels
-    assert "Modules: All" in chip_labels
     assert "15s Timeout" in chip_labels
     assert "Concurrency: 5" in chip_labels
-    assert "Loud checks: OFF" in chip_labels
+    assert "Category: All" not in chip_labels
+    assert "Modules: All" not in chip_labels
+    assert "Loud checks: OFF" not in chip_labels
     assert "phonsint checks" not in chip_labels
     assert "Silent by default" not in chip_labels
 
 
-def test_phone_settings_expose_every_phonsint_option():
+def test_phone_settings_expose_region_scope_timeout_and_concurrency():
     state.search_mode = MODE_PHONE
     nodes = _mount_screen(lambda: SettingsScreen())
     texts = _extract_texts(nodes)
     joined = "\n".join(texts)
-    assert "PHONE INTELLIGENCE (BETA)" in joined
+    assert "PHONE INTELLIGENCE" in joined
+    assert "BETA" in joined
     assert "Default Phone Region" in joined
     assert "Phone Check Timeout" in joined
     assert "Phone Concurrency" in joined
-    assert "Allow Loud Checks" in joined
+    assert "Allow Loud Checks" not in joined
     field_labels = [
         node.label
         for node in nodes
@@ -441,28 +440,15 @@ def test_phone_settings_expose_every_phonsint_option():
     assert "Only Modules" in field_labels
 
 
-def test_phone_quick_scope_chips_replace_each_other():
+def test_phone_quick_chips_have_no_scope_or_loud_controls():
     state.search_mode = MODE_PHONE
-    state.phone_categories = []
-    state.phone_modules = []
     nodes = _mount_screen(lambda: HomeScreen())
-    chips = {
-        node.label.value: node
+    chip_labels = [
+        node.label.value
         for node in nodes
         if isinstance(node, ft.Chip) and isinstance(node.label, ft.Text)
-    }
-
-    async def scenario():
-        chips["Category: All"].on_select(None)
-        assert state.phone_categories == ["AUTH"]
-        assert state.phone_modules == []
-
-        chips["Modules: All"].on_select(None)
-        assert state.phone_modules == ["amazon"]
-        assert state.phone_categories == []
-        await asyncio.sleep(0)
-
-    asyncio.run(scenario())
+    ]
+    assert chip_labels == ["15s Timeout", "Concurrency: 5"]
 
 
 def test_phone_results_render_all_statuses():
@@ -494,7 +480,7 @@ def test_phone_results_render_all_statuses():
         PhoneResult("Facebook", "Social", "Claimed", metadata.e164),
         PhoneResult("Amazon", "Shopping", "Available", metadata.e164),
         PhoneResult("Instagram", "Social", "Error", metadata.e164, reason="blocked"),
-        PhoneResult("Zoho", "Crm", "Skipped", metadata.e164, reason="loud"),
+        PhoneResult("Zoho", "Crm", "Skipped", metadata.e164, reason="not applicable"),
     ]
     state.search_mode = MODE_PHONE
     state.phone_current = metadata.e164

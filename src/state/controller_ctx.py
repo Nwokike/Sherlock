@@ -83,7 +83,6 @@ class ControllerMethods:
     # AppShell-populated (view-local, sync closures)
     show_results: Callable[[], None] = _noop_sync
     show_sites: Callable[[], None] = _noop_sync
-    show_settings: Callable[[], None] = _noop_sync
     show_history: Callable[[], None] = _noop_sync
     go_home: Callable[[], None] = _noop_sync
     back: Callable[[], None] = _noop_sync

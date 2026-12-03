@@ -49,7 +49,6 @@ def test_phone_controller_runs_and_updates_state(fake_page):
     state.is_online = True
     state.phone_timeout = 25
     state.phone_concurrency = 2
-    state.phone_allow_loud = True
     state.phone_categories = ["SOCIAL"]
     state.phone_modules = ["facebook"]
 
@@ -60,7 +59,6 @@ def test_phone_controller_runs_and_updates_state(fake_page):
     assert (raw, region) == ("+2348031234567", "NG")
     assert kwargs["timeout"] == 25.0
     assert kwargs["concurrency"] == 2
-    assert kwargs["allow_loud"] is True
     assert kwargs["categories"] == ["SOCIAL"]
     assert kwargs["modules"] == ["facebook"]
     assert state.phone_current == "+2348031234567"

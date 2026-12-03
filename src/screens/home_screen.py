@@ -15,6 +15,7 @@ from flet import Control
 
 from components.app_header import AppHeader
 from components.banner_ad import build_banner_ad
+from components.beta_badge import beta_badge
 from components.pill_dropdown import pill_dropdown
 from components.targets_card import TargetsCard
 from core import tokens
@@ -36,10 +37,7 @@ from core.constants import (
     STORAGE_HISTORY,
     STORAGE_NO_PASSWORD_RECOVERY,
     STORAGE_NSFW,
-    STORAGE_PHONE_ALLOW_LOUD,
-    STORAGE_PHONE_CATEGORIES,
     STORAGE_PHONE_CONCURRENCY,
-    STORAGE_PHONE_MODULES,
     STORAGE_PHONE_REGION,
     STORAGE_PHONE_TIMEOUT,
     STORAGE_RECURSIVE_SEARCH,
@@ -142,7 +140,8 @@ def _features_phone(count: int) -> list[dict]:
     return [
         {
             "icon": ft.Icons.PHONE_IPHONE_ROUNDED,
-            "title": "Phone Intelligence (Beta)",
+            "title": "Phone Intelligence",
+            "badge": True,
             "desc": "Validate the number and read its region, carrier, timezone, and line type offline.",
             "color": AppColors.PRIMARY,
         },
@@ -315,8 +314,25 @@ def _feature_card(
     title: str,
     desc: str,
     color: str,
+    badge: bool = False,
 ) -> ft.Container:
     """Feature highlight card row."""
+    title_row = ft.Row(
+        [
+            ft.Text(
+                title,
+                size=tokens.FONT_SM,
+                weight=ft.FontWeight.W_600,
+                font_family="Outfit",
+                max_lines=1,
+                overflow="ellipsis",
+                expand=True,
+            ),
+            *([beta_badge()] if badge else []),
+        ],
+        spacing=6,
+        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+    )
     return ft.Container(
         content=ft.Row(
             controls=[
@@ -330,14 +346,7 @@ def _feature_card(
                 ),
                 ft.Column(
                     controls=[
-                        ft.Text(
-                            title,
-                            size=tokens.FONT_SM,
-                            weight=ft.FontWeight.W_600,
-                            font_family="Outfit",
-                            max_lines=1,
-                            overflow="ellipsis",
-                        ),
+                        title_row,
                         ft.Text(
                             desc,
                             size=tokens.FONT_XS,
@@ -422,16 +431,11 @@ def HomeScreen(banner: Control | None = None) -> Control:
     is_email_mode = state.search_mode == MODE_EMAIL
     is_phone_mode = state.search_mode == MODE_PHONE
     phone_checks = 0
-    phone_categories: list[str] = []
-    phone_modules: list[str] = []
     if is_phone_mode:
         try:
             from services.job_registry import registry as phone_registry
 
-            phone_service = phone_registry.phone_service()
-            phone_checks = phone_service.module_count()
-            phone_categories = phone_service.categories()
-            phone_modules = phone_service.module_names()
+            phone_checks = phone_registry.phone_service().module_count()
         except Exception:
             phone_checks = 0
 
@@ -868,95 +872,6 @@ def HomeScreen(banner: Control | None = None) -> Control:
 
         asyncio.create_task(_save())
 
-    def _toggle_phone_loud(e):
-        new_val = not bool(getattr(state, "phone_allow_loud", False))
-        state.phone_allow_loud = new_val
-        state.progress_version += 1
-
-        async def _save():
-            try:
-                from services.storage_service import get_storage
-
-                await get_storage(_get_page()).set(
-                    STORAGE_PHONE_ALLOW_LOUD, "true" if new_val else "false"
-                )
-            except Exception:
-                pass
-
-        asyncio.create_task(_save())
-
-    def _next_phone_scope(options: list[str], selected) -> list[str]:
-        current = [str(item).strip() for item in (selected or []) if str(item).strip()]
-        if len(current) == 1:
-            match = next(
-                (item for item in options if item.lower() == current[0].lower()),
-                None,
-            )
-            if match is not None:
-                index = options.index(match) + 1
-                return [] if index >= len(options) else [options[index]]
-        return [options[0]] if options else []
-
-    def _phone_scope_label(prefix: str, selected) -> str:
-        current = [str(item).strip() for item in (selected or []) if str(item).strip()]
-        if not current:
-            return f"{prefix}: All"
-        if len(current) == 1:
-            label = current[0].replace("_", " ")
-            return f"{prefix}: {label if label.isupper() else label.title()}"
-        return f"{prefix}: {len(current)}"
-
-    def _cycle_phone_categories(e):
-        next_value = _next_phone_scope(
-            phone_categories, getattr(state, "phone_categories", None)
-        )
-        state.phone_categories = next_value
-        # A quick category choice replaces any module scope so the two chips
-        # cannot form an empty intersection.
-        state.phone_modules = []
-        state.progress_version += 1
-
-        async def _save():
-            try:
-                from services.storage_service import get_storage
-
-                storage = get_storage(_get_page())
-                if next_value:
-                    await storage.set(
-                        STORAGE_PHONE_CATEGORIES, ",".join(next_value)
-                    )
-                else:
-                    await storage.delete(STORAGE_PHONE_CATEGORIES)
-                await storage.delete(STORAGE_PHONE_MODULES)
-            except Exception:
-                pass
-
-        asyncio.create_task(_save())
-
-    def _cycle_phone_modules(e):
-        next_value = _next_phone_scope(
-            phone_modules, getattr(state, "phone_modules", None)
-        )
-        state.phone_modules = next_value
-        # A quick module choice replaces any category scope for the same reason.
-        state.phone_categories = []
-        state.progress_version += 1
-
-        async def _save():
-            try:
-                from services.storage_service import get_storage
-
-                storage = get_storage(_get_page())
-                if next_value:
-                    await storage.set(STORAGE_PHONE_MODULES, ",".join(next_value))
-                else:
-                    await storage.delete(STORAGE_PHONE_MODULES)
-                await storage.delete(STORAGE_PHONE_CATEGORIES)
-            except Exception:
-                pass
-
-        asyncio.create_task(_save())
-
     # Mode-aware category / quick settings chips
     if is_phone_mode:
         region_values, region_labels = _phone_region_options()
@@ -971,24 +886,6 @@ def HomeScreen(banner: Control | None = None) -> Control:
                 labels=region_labels,
             ),
             _category_chip(
-                icon=ft.Icons.CATEGORY_ROUNDED,
-                label=_phone_scope_label(
-                    "Category", getattr(state, "phone_categories", None)
-                ),
-                color=AppColors.PRIMARY,
-                is_active=bool(getattr(state, "phone_categories", None)),
-                on_click=_cycle_phone_categories,
-            ),
-            _category_chip(
-                icon=ft.Icons.EXTENSION_ROUNDED,
-                label=_phone_scope_label(
-                    "Modules", getattr(state, "phone_modules", None)
-                ),
-                color=AppColors.PRIMARY,
-                is_active=bool(getattr(state, "phone_modules", None)),
-                on_click=_cycle_phone_modules,
-            ),
-            _category_chip(
                 icon=ft.Icons.TIMER_OUTLINED,
                 label=f"{getattr(state, 'phone_timeout', 15)}s Timeout",
                 color=AppColors.PRIMARY,
@@ -1001,17 +898,6 @@ def HomeScreen(banner: Control | None = None) -> Control:
                 color=AppColors.PRIMARY,
                 is_active=True,
                 on_click=_cycle_phone_concurrency,
-            ),
-            _category_chip(
-                icon=ft.Icons.CAMPAIGN_ROUNDED,
-                label="Loud checks: ON"
-                if getattr(state, "phone_allow_loud", False)
-                else "Loud checks: OFF",
-                color=AppColors.WARNING
-                if getattr(state, "phone_allow_loud", False)
-                else AppColors.GREY,
-                is_active=bool(getattr(state, "phone_allow_loud", False)),
-                on_click=_toggle_phone_loud,
             ),
         ]
     elif is_email_mode:
@@ -1133,9 +1019,6 @@ def HomeScreen(banner: Control | None = None) -> Control:
             _get_page(),
             title=APP_NAME,
             subtitle="Username, Email & Phone OSINT",
-            on_settings=lambda e: (
-                controller.show_settings() if controller.show_settings else None
-            ),
         ),
     ]
     if banner:
@@ -1255,15 +1138,16 @@ def HomeScreen(banner: Control | None = None) -> Control:
                                             else ft.Colors.ON_SURFACE_VARIANT,
                                         ),
                                         ft.Text(
-                                            "Phone Beta",
+                                            "Phone",
                                             size=12,
                                             weight=ft.FontWeight.BOLD,
                                             color=ft.Colors.WHITE
                                             if is_phone_mode
                                             else ft.Colors.ON_SURFACE_VARIANT,
                                         ),
+                                        beta_badge(),
                                     ],
-                                    spacing=6,
+                                    spacing=5,
                                     alignment=ft.MainAxisAlignment.CENTER,
                                 ),
                                 bgcolor=AppColors.PRIMARY
@@ -1533,7 +1417,11 @@ def HomeScreen(banner: Control | None = None) -> Control:
                         *[
                             ft.Container(
                                 content=_feature_card(
-                                    f["icon"], f["title"], f["desc"], f["color"]
+                                    f["icon"],
+                                    f["title"],
+                                    f["desc"],
+                                    f["color"],
+                                    f.get("badge", False),
                                 ),
                                 margin=ft.Margin(0, 0, 0, tokens.SPACE_SM),
                             )

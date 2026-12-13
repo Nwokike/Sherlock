@@ -1,9 +1,9 @@
 {
-  "build_number": 15,
-  "version": "2.4.0",
+  "build_number": 16,
+  "version": "2.5.0",
   "type": "update",
-  "title": "Sherlock 2.4.0 is here!",
-  "release_notes": "• New Phone mode (beta): silent account checks with masked email, display name, profile photo and regional datacenter hints\n• Phone results, history, cached reopen, exports and the shade notification are fully wired\n• Email checks retry through rate limits and render recovery details; TLS fingerprint bumped to chrome150\n• Every option verified against the engines: no dead settings\n",
+  "title": "Sherlock 2.5.0 is here!",
+  "release_notes": "• Email engine rebuilt on UserScanner: every installed validator, with the WomanLog false positive fixed\n• Email PDF and XMind exports join CSV, JSON, TXT, Markdown, and HTML\n• Loud checks are real switches: off by default, explicit consent before enabling, live counts\n• Email and phone categories/modules are tappable searchable pickers — every engine option exposed\n• Pivot review on by default: tap usernames and addresses found in profiles to scan them\n• Hudson Rock breach intelligence for username and email, with consent before any query\n• Android Back now navigates within the app instead of closing it\n• Export during a live email scan now says to wait; dismissed export sheets stay dismissed\n• Proxy pool rotation, recovery details, TLS profiles, retry, and PDF profile photos\n• Removed Holehe and every dead Holehe-era setting\n",
   "mandatory": false,
   "github_url": "https://github.com/Nwokike/Sherlock/releases/latest",
   "playstore_url": "https://play.google.com/store/apps/details?id=ng.kiri.sherlock"

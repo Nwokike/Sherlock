@@ -55,9 +55,16 @@ from core.constants import (
     STORAGE_DB_UNHEALTHY,
     STORAGE_DEEP_ENRICH,
     STORAGE_DNS_RESOLVER,
+    STORAGE_EMAIL_ALLOW_LOUD,
+    STORAGE_EMAIL_CATEGORIES,
     STORAGE_EMAIL_CONCURRENCY,
+    STORAGE_EMAIL_CROSS_EMAILS,
+    STORAGE_EMAIL_CROSS_LINKS,
+    STORAGE_EMAIL_CROSS_SCAN,
     STORAGE_EMAIL_FINGERPRINT,
+    STORAGE_EMAIL_MODULES,
     STORAGE_EMAIL_ONLY_FOUND,
+    STORAGE_EMAIL_PDF_MEDIA,
     STORAGE_EMAIL_RETRY,
     STORAGE_EMAIL_TIMEOUT,
     STORAGE_ENRICHMENT_MODE,
@@ -71,7 +78,6 @@ from core.constants import (
     STORAGE_LOCAL_DB,
     STORAGE_MANIFEST,
     STORAGE_MAX_CONNECTIONS,
-    STORAGE_NO_PASSWORD_RECOVERY,
     STORAGE_NSFW,
     STORAGE_ONBOARDING_DONE,
     STORAGE_PERMUTE,
@@ -80,6 +86,7 @@ from core.constants import (
     STORAGE_PHONE_MODULES,
     STORAGE_PHONE_REGION,
     STORAGE_PHONE_TIMEOUT,
+    STORAGE_PROXY_POOL,
     STORAGE_PROXY_URL,
     STORAGE_RECURSIVE_SEARCH,
     STORAGE_RETRIES,
@@ -159,6 +166,33 @@ def _result_key(result) -> str:
     )
 
 
+def _email_scope(only_modules) -> tuple[set[str] | None, set[str] | None]:
+    """Resolve the email discovery scope for one scan.
+
+    A focused re-check names an exact validator, so saved category/module
+    scopes must not veto it. A full scan intersects the saved module
+    allow-list with the saved category scope as configured.
+    """
+    explicit = {
+        str(name).strip()
+        for name in (only_modules or set())
+        if str(name).strip()
+    }
+    if explicit:
+        return explicit, None
+    modules = {
+        str(name).strip()
+        for name in (getattr(state, "email_modules", None) or [])
+        if str(name).strip()
+    }
+    categories = {
+        str(name).strip()
+        for name in (getattr(state, "email_categories", None) or [])
+        if str(name).strip()
+    }
+    return modules or None, categories or None
+
+
 class AppController:
     """Top-level controller owning services and reactive state."""
 
@@ -186,6 +220,8 @@ class AppController:
         # navigation closures in-place; we hand AppShell a reference so
         # our own methods (start_search, etc.) can invoke them too.
         self._controller_methods: ControllerMethods | None = None
+        # Round-robin cursor for the optional email proxy pool.
+        self._proxy_cursor: int = 0
         # Streaming real-time enrichment queue & task
         self._enrich_queue: asyncio.Queue[str] | None = None
         self._enriched_seen: set[str] = set()
@@ -723,16 +759,35 @@ class AppController:
             retry_raw = await self.storage.get(STORAGE_EMAIL_RETRY)
             if retry_raw is not None:
                 state.email_retry_failed = retry_raw == "true"
+            loud_raw = await self.storage.get(STORAGE_EMAIL_ALLOW_LOUD)
+            if loud_raw is not None:
+                state.email_allow_loud = loud_raw == "true"
+            state.email_categories = self._split_tags(
+                await self.storage.get(STORAGE_EMAIL_CATEGORIES)
+            )
+            state.email_modules = self._split_tags(
+                await self.storage.get(STORAGE_EMAIL_MODULES)
+            )
+            cross_raw = await self.storage.get(STORAGE_EMAIL_CROSS_SCAN)
+            if cross_raw is not None:
+                state.email_cross_scan = cross_raw == "true"
+            cross_links_raw = await self.storage.get(STORAGE_EMAIL_CROSS_LINKS)
+            if cross_links_raw in ("all", "verified", "none"):
+                state.email_cross_links = cross_links_raw
+            cross_emails_raw = await self.storage.get(STORAGE_EMAIL_CROSS_EMAILS)
+            if cross_emails_raw in ("all", "verified", "none"):
+                state.email_cross_emails = cross_emails_raw
+            pdf_media_raw = await self.storage.get(STORAGE_EMAIL_PDF_MEDIA)
+            if pdf_media_raw is not None:
+                state.email_pdf_media = pdf_media_raw == "true"
+            proxy_pool_raw = await self.storage.get(STORAGE_PROXY_POOL)
+            state.proxy_pool = self._split_tags(proxy_pool_raw)
             proxy_raw = await self.storage.get(STORAGE_PROXY_URL)
             if proxy_raw:
                 state.proxy_url = proxy_raw
             enrich_mode_raw = await self.storage.get(STORAGE_ENRICHMENT_MODE)
             if enrich_mode_raw in ("basic", "full"):
                 state.enrichment_mode = enrich_mode_raw
-
-            no_pw_raw = await self.storage.get(STORAGE_NO_PASSWORD_RECOVERY)
-            if no_pw_raw is not None:
-                state.no_password_recovery = no_pw_raw == "true"
 
             phone_region_raw = await self.storage.get(STORAGE_PHONE_REGION)
             if phone_region_raw:
@@ -1400,10 +1455,23 @@ class AppController:
 
     # --- Email Search -------------------------------------------------
 
+    def _next_email_proxy(self) -> str:
+        """Pick this scan's proxy: rotate the pool, else the single proxy."""
+        pool = [
+            item.strip()
+            for item in (getattr(state, "proxy_pool", None) or [])
+            if item and item.strip()
+        ]
+        if not pool:
+            return getattr(state, "proxy_url", "") or ""
+        proxy = pool[self._proxy_cursor % len(pool)]
+        self._proxy_cursor += 1
+        return proxy
+
     async def start_email_search(
         self, email: str, *, only_modules: set[str] | None = None
     ) -> None:
-        """Run a holehe email OSINT search with optional enrichment."""
+        """Run a UserScanner email OSINT search with optional enrichment."""
         if not self.email_service or not self.email_service.is_available:
             self._show_snack("Email search is not available.")
             return
@@ -1514,19 +1582,22 @@ class AppController:
             except Exception as exc:
                 logger.warning("Interstitial show failed: %s", exc)
 
+        only_arg, categories_arg = _email_scope(only_modules)
         try:
             result = await self.email_service.search(
                 email=email.strip(),
                 on_progress=self._progress_from_thread,
                 timeout=state.email_timeout,
-                skip_password_recovery=state.no_password_recovery,
                 concurrency=getattr(state, "email_concurrency", 15),
                 fingerprint=getattr(state, "email_fingerprint", "auto"),
                 retry_failed=bool(
                     getattr(state, "email_retry_failed", False)
                 ),
-                only_modules=only_modules,
-                proxy=getattr(state, "proxy_url", "") or "",
+                only_modules=only_arg,
+                categories=categories_arg,
+                proxy=self._next_email_proxy(),
+                include_nsfw=bool(getattr(state, "nsfw_enabled", True)),
+                allow_loud=bool(getattr(state, "email_allow_loud", False)),
             )
             # If this scan was cancelled or superseded by another email
             # scan, do not clobber state. A username-mode view does not
@@ -1691,6 +1762,30 @@ class AppController:
                     f"{len(result.rate_limited)} rate limited"
                 ),
             )
+            if getattr(state, "email_cross_scan", False) and self._controller_methods:
+                try:
+                    from services.pivots_service import build_review
+
+                    review = build_review(
+                        list(state.email_results or []),
+                        target=state.email_results_address or email.strip(),
+                        links=getattr(state, "email_cross_links", "all"),
+                        emails=getattr(state, "email_cross_emails", "verified"),
+                    )
+                    if not review.empty:
+                        self._controller_methods.show_results()
+                        self._controller_methods.show_email_pivots()
+                        logger.info(
+                            "Email pivots ready for %r: %d handles, %d addresses",
+                            email.strip(),
+                            len(review.handles),
+                            len(review.emails),
+                        )
+                except Exception as exc:
+                    # The page may have been destroyed while the scan ran;
+                    # results are already stored, so never fail the scan for
+                    # a review sheet that cannot open.
+                    logger.info("Pivot review could not open after email scan: %s", exc)
         except asyncio.CancelledError:
             logger.info("WATCHDOG: email search %r killed mid-flight", email)
             raise

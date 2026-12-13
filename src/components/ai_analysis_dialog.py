@@ -105,6 +105,7 @@ def show_ai_analysis_dialog(
             ft.TextButton("Run in background", on_click=_background),
         ],
         actions_alignment=ft.MainAxisAlignment.END,
+        on_dismiss=lambda _e: setattr(state, "ai_dialog_open", False),
     )
     state.ai_dialog_open = True
     page.show_dialog(dlg)
@@ -309,6 +310,7 @@ def show_ai_result_dialog(page: ft.Page, username: str | None = None) -> bool:
             ),
             actions=[ft.TextButton("Close", on_click=_close)],
             actions_alignment=ft.MainAxisAlignment.END,
+            on_dismiss=lambda _e: setattr(state, "ai_dialog_open", False),
         )
         state.ai_dialog_open = True
         state.pending_ai_result = False
@@ -420,6 +422,7 @@ def show_ai_result_dialog(page: ft.Page, username: str | None = None) -> bool:
             ft.TextButton("Close", on_click=_close),
         ],
         actions_alignment=ft.MainAxisAlignment.END,
+        on_dismiss=lambda _e: setattr(state, "ai_dialog_open", False),
     )
     state.ai_dialog_open = True
     state.pending_ai_result = False

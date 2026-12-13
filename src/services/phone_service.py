@@ -395,7 +395,7 @@ def _phone_module_infos() -> list[Any]:
     Upstream's `load_modules()` walks a filesystem path. Android packages
     site-packages as `sitepackages.zip`, where `Path.glob` finds nothing and
     a phone scan would report 0 checks; package imports go through zipimport
-    and work in both layouts. This mirrors the holehe-v2 loader.
+    and work in both layouts. This mirrors the UserScanner email loader.
     """
     if not _PHONSINT_AVAILABLE:
         return []

@@ -271,7 +271,7 @@ def generate_html_report(
 
 
 def generate_email_markdown_report(addr: str, rows: list) -> bytes:
-    """Markdown export for holehe-v2 email results (dict rows)."""
+    """Markdown export for UserScanner email results (dict rows)."""
     from datetime import datetime
 
     now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
@@ -403,6 +403,354 @@ def generate_email_html_report(addr: str, rows: list) -> bytes | None:
     payload = html.encode("utf-8")
     logger.info("HTML email dossier generated for %s (%d bytes)", addr, len(payload))
     return payload
+
+
+def _email_status(row: dict) -> tuple[str, str]:
+    """Human status label + brand hex for one email result row."""
+    if row.get("exists"):
+        return "FOUND", "#1B7F3B"
+    if row.get("rateLimit"):
+        return "RATE_LIMITED", "#B26A00"
+    if row.get("unavailable"):
+        return "UNAVAILABLE", "#A33A3A"
+    return "not found", "#6B6B6B"
+
+
+def _email_detail_model(row: dict) -> dict:
+    others = row.get("others") or {}
+    return {
+        **others,
+        "email_recovery": row.get("emailrecovery"),
+        "phone_number": row.get("phoneNumber"),
+    }
+
+
+def generate_email_pdf_report(
+    addr: str, rows: list, media: bool = True
+) -> bytes | None:
+    """Gold-branded PDF report for email OSINT results.
+
+    `rows` are the same dict rows the email UI/tabs render. Returns PDF
+    bytes, or None when reportlab is unavailable or there is nothing to
+    report.
+    """
+    if not _REPORTLAB_AVAILABLE or not rows:
+        return None
+
+    from datetime import datetime
+
+    pal = _gold_palette()
+    styles = getSampleStyleSheet()
+    styles.add(
+        ParagraphStyle(
+            "EmailTitle",
+            parent=styles["Title"],
+            fontName="Helvetica-Bold",
+            fontSize=19,
+            leading=23,
+            textColor=pal["gold_dark"],
+            spaceAfter=6,
+        )
+    )
+    styles.add(
+        ParagraphStyle(
+            "EmailH1",
+            parent=styles["Heading1"],
+            fontName="Helvetica-Bold",
+            fontSize=11,
+            leading=15,
+            textColor=pal["gold_dark"],
+            backColor=pal["parchment"],
+            borderPadding=(4, 4, 4),
+            spaceBefore=10,
+            spaceAfter=6,
+        )
+    )
+    styles.add(
+        ParagraphStyle(
+            "EmailBody",
+            parent=styles["Normal"],
+            fontSize=8.5,
+            leading=12,
+            textColor=pal["black"],
+        )
+    )
+    styles.add(
+        ParagraphStyle(
+            "EmailCell",
+            parent=styles["Normal"],
+            fontSize=7.5,
+            leading=10,
+            textColor=pal["black"],
+        )
+    )
+
+    found_n = sum(1 for row in rows if row.get("exists"))
+    rate_n = sum(1 for row in rows if row.get("rateLimit"))
+    unavailable_n = sum(1 for row in rows if row.get("unavailable"))
+    not_found_n = len(rows) - found_n - rate_n - unavailable_n
+
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buf,
+        pagesize=A4,
+        leftMargin=0.55 * inch,
+        rightMargin=0.55 * inch,
+        topMargin=0.55 * inch,
+        bottomMargin=0.55 * inch,
+        title=f"Sherlock Email OSINT — {addr}",
+        author="Sherlock OSINT",
+    )
+    story: list = [
+        Paragraph("SHERLOCK EMAIL OSINT", styles["EmailTitle"]),
+        HRFlowable(width="100%", thickness=1.5, color=pal["gold"], spaceAfter=10),
+    ]
+
+    meta_table = Table(
+        [
+            ["Target", addr],
+            ["Generated", datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")],
+            ["Platforms checked", str(len(rows))],
+            ["Registered on", str(found_n)],
+            ["Rate limited", str(rate_n)],
+            ["Unavailable", str(unavailable_n)],
+            ["Not registered", str(not_found_n)],
+        ],
+        colWidths=[1.6 * inch, 4.8 * inch],
+        style=TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (0, -1), pal["gold_dark"]),
+                ("TEXTCOLOR", (0, 0), (0, -1), pal["white"]),
+                ("BACKGROUND", (1, 0), (1, -1), pal["parchment"]),
+                ("GRID", (0, 0), (-1, -1), 0.5, pal["gold"]),
+                ("FONTNAME", (0, 0), (-1, -1), "Helvetica"),
+                ("FONTSIZE", (0, 0), (-1, -1), 8),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("TOPPADDING", (0, 0), (-1, -1), 3),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+            ]
+        ),
+        hAlign="CENTER",
+    )
+    story.append(KeepTogether([meta_table, Spacer(1, 10)]))
+
+    story.append(Paragraph("Executive Summary", styles["EmailH1"]))
+    story.append(
+        Paragraph(
+            f"Address <b>{addr}</b> was checked against <b>{len(rows)}</b> "
+            f"platforms. <b>{found_n}</b> accounts are registered, "
+            f"{rate_n} checks were rate-limited, {unavailable_n} were "
+            f"unavailable, and {not_found_n} reported no registration.",
+            styles["EmailBody"],
+        )
+    )
+
+    story.append(Spacer(1, 6))
+    story.append(Paragraph("Platform Results", styles["EmailH1"]))
+    table_rows = [["Platform", "Domain", "Status"]]
+    for row in rows:
+        status, color = _email_status(row)
+        table_rows.append(
+            [
+                Paragraph(str(row.get("name", "?")), styles["EmailCell"]),
+                Paragraph(str(row.get("domain", "")), styles["EmailCell"]),
+                Paragraph(f'<font color="{color}">{status}</font>', styles["EmailCell"]),
+            ]
+        )
+    story.append(
+        Table(
+            table_rows,
+            colWidths=[2.0 * inch, 2.4 * inch, 1.3 * inch],
+            repeatRows=1,
+            style=TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, 0), pal["gold_dark"]),
+                    ("TEXTCOLOR", (0, 0), (-1, 0), pal["white"]),
+                    ("ROWBACKGROUNDS", (0, 1), (-1, -1), [pal["white"], pal["parchment"]]),
+                    ("GRID", (0, 0), (-1, -1), 0.4, pal["gold"]),
+                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                    ("TOPPADDING", (0, 0), (-1, -1), 2),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+                ]
+            ),
+            hAlign="CENTER",
+        )
+    )
+
+    detailed = [
+        row
+        for row in rows
+        if row.get("exists")
+        or row.get("emailrecovery")
+        or row.get("phoneNumber")
+        or (row.get("others") or {}).get("media")
+    ]
+    if detailed:
+        from xml.sax.saxutils import escape
+
+        from core.fields import build_sections, sections_as_rows
+
+        story.append(Spacer(1, 8))
+        story.append(Paragraph("Recovered Details", styles["EmailH1"]))
+        for row in detailed:
+            name = str(row.get("name", "?"))
+            fact_rows = [
+                (escape(label), escape(display))
+                for _section, label, display in sections_as_rows(
+                    build_sections(_email_detail_model(row))
+                )
+            ]
+            if not fact_rows:
+                continue
+            head: object = Paragraph(f"<b>{escape(name)}</b>", styles["EmailBody"])
+            if media:
+                avatar = str(((row.get("others") or {}).get("media") or {}).get("avatar") or "")
+                if avatar.startswith("http"):
+                    try:
+                        from services.cache_service import ensure_cached_avatar
+
+                        cached = ensure_cached_avatar(avatar)
+                        if cached != avatar and Path(cached).is_file():
+                            if _valid_image_file(cached):
+                                from reportlab.platypus import Image as RLImage
+
+                                head = Table(
+                                    [
+                                        [
+                                            RLImage(cached, width=26, height=26),
+                                            Paragraph(f"<b>{escape(name)}</b>", styles["EmailBody"]),
+                                        ]
+                                    ],
+                                    colWidths=[0.42 * inch, 5.2 * inch],
+                                    style=TableStyle(
+                                        [
+                                            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                                            ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                                            ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+                                            ("TOPPADDING", (0, 0), (-1, -1), 0),
+                                            ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
+                                        ]
+                                    ),
+                                )
+                            else:
+                                with contextlib.suppress(OSError):
+                                    Path(cached).unlink()
+                    except Exception as exc:
+                        logger.info("Email PDF avatar embed skipped for %s: %s", name, exc)
+            fact_table = Table(
+                fact_rows,
+                colWidths=[1.35 * inch, 4.95 * inch],
+                style=TableStyle(
+                    [
+                        ("FONTSIZE", (0, 0), (-1, -1), 7.2),
+                        ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
+                        ("TEXTCOLOR", (0, 0), (0, -1), pal["gold_dark"]),
+                        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                        ("TOPPADDING", (0, 0), (-1, -1), 1),
+                        ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
+                        ("LEFTPADDING", (0, 0), (-1, -1), 2),
+                    ]
+                ),
+                hAlign="LEFT",
+            )
+            story.append(KeepTogether([head, fact_table, Spacer(1, 4)]))
+
+    def _footer(canvas, doc_):
+        canvas.saveState()
+        canvas.setStrokeColor(pal["gold"])
+        canvas.setLineWidth(0.5)
+        canvas.line(0.55 * inch, 0.42 * inch, A4[0] - 0.55 * inch, 0.42 * inch)
+        canvas.setFont("Helvetica", 7)
+        canvas.setFillColor(pal["grey"])
+        canvas.drawString(0.55 * inch, 0.28 * inch, f"Sherlock OSINT — {addr}")
+        canvas.drawRightString(
+            A4[0] - 0.55 * inch, 0.28 * inch, f"Page {canvas.getPageNumber()}"
+        )
+        canvas.restoreState()
+
+    doc.build(story, onFirstPage=_footer, onLaterPages=_footer)
+    payload = buf.getvalue()
+    logger.info(
+        "Email PDF report generated for %s (%d bytes, %d found)",
+        addr,
+        len(payload),
+        found_n,
+    )
+    return payload
+
+
+def generate_email_xmind_case(
+    addr: str, rows: list, output_path: str | Path | None = None
+) -> Path | None:
+    """Generate an .xmind case file from email OSINT result dicts."""
+    if not _XMIND_AVAILABLE or not rows:
+        return None
+
+    if output_path is None:
+        from services.cache_service import cached_report_path
+
+        output_path = cached_report_path("email", addr, rows, "xmind")
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    if output_path.exists():
+        try:
+            output_path.unlink()
+        except OSError:
+            pass
+
+    found_n = sum(1 for row in rows if row.get("exists"))
+    wb = xmind.load(str(output_path))
+    sheet = wb.getPrimarySheet()
+    sheet.setTitle(f"Sherlock Email OSINT — {addr}")
+    root = sheet.getRootTopic()
+    root.setTitle(addr)
+    root.addLabel(f"{found_n} registered / {len(rows)} checked")
+    root.addMarker(MarkerId.priority1)
+
+    sections: dict[str, list[dict]] = {}
+    for row in rows:
+        others = row.get("others") or {}
+        key = str(others.get("category") or "Uncategorized").strip() or "Uncategorized"
+        sections.setdefault(key, []).append(row)
+
+    for section_name, section_rows in sorted(sections.items()):
+        section = root.addSubTopic()
+        section.setTitle(section_name)
+        section.addLabel(f"{len(section_rows)} platform(s)")
+        for row in section_rows:
+            status, _color = _email_status(row)
+            leaf = section.addSubTopic()
+            leaf.setTitle(str(row.get("name", "?")))
+            leaf.addLabel(status)
+            if row.get("exists"):
+                leaf.addMarker(getattr(MarkerId, "starGold", MarkerId.starRed))
+            elif row.get("rateLimit"):
+                leaf.addMarker(MarkerId.flagOrange)
+            elif row.get("unavailable"):
+                leaf.addMarker(MarkerId.flagRed)
+            else:
+                leaf.addMarker(MarkerId.priority3)
+            url = str((row.get("others") or {}).get("url") or "")
+            if url.startswith("http"):
+                try:
+                    leaf.setURLHyperlink(url)
+                except Exception:
+                    pass
+            detail = _detail_text(_email_detail_model(row))
+            if detail:
+                try:
+                    leaf.setPlainNotes(detail)
+                except Exception:
+                    pass
+
+    xmind.save(wb, str(output_path))
+    logger.info(
+        "Email XMind case generated for %s at %s (%d platforms)",
+        addr,
+        output_path,
+        len(rows),
+    )
+    return output_path
 
 
 def _gold_palette():

@@ -3,6 +3,17 @@ date — works fully offline. One line per release; keep the entry for the
 current APP_VERSION in sync when bumping (guarded by tests)."""
 
 CHANGELOG: dict[str, str] = {
+    "2.5.0": (
+        "• Email engine rebuilt on UserScanner: every installed validator and the WomanLog false positive is gone\n"
+        "• Loud checks are a real switch: off by default, enable them in Settings or from the email search bar with live counts\n"
+        "• Every email option exposed: categories, modules, timeout, concurrency, TLS profile, retries, NSFW scope, and PDF profile photos\n"
+        "• Email PDF and XMind exports join CSV, JSON, TXT, Markdown, and HTML\n"
+        "• Pivot review: handles and addresses found in email profiles can be scanned as username or email targets in one tap\n"
+        "• Hudson Rock breach intelligence for username and email results, with an explicit consent step before any query\n"
+        "• Proxy pool rotates one proxy per email scan; the single proxy still covers Maigret and other HTTP paths\n"
+        "• Export sheets, the graph dialog, and the History confirm no longer reappear after dismissal or navigation\n"
+        "• Removed Holehe and the Adobe-only recovery toggle; every email setting now maps to a live UserScanner option\n"
+    ),
     "2.4.0": (
         "• New Phone mode (beta): silent account checks with masked email, display name, profile photo and regional datacenter hints\n"
         "• Phone results, history, cached reopen, exports and the shade notification are fully wired\n"

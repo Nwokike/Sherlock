@@ -113,12 +113,14 @@ def test_home_screen_features_copy_and_quick_chips():
     # Email mode chips
     state.search_mode = MODE_EMAIL
     state.email_fingerprint = "auto"
-    state.no_password_recovery = False
+    state.email_allow_loud = False
 
     nodes_email = _mount_screen(lambda: HomeScreen())
     texts_email = _extract_texts(nodes_email)
     assert any("TLS: Auto (device class)" in t for t in texts_email)
-    assert any("Adobe probe: ON" in t for t in texts_email)
+    assert any("Loud checks: OFF" in t for t in texts_email)
+    assert any("Timeout" in t for t in texts_email)
+    assert any("Concurrency:" in t for t in texts_email)
 
 
 # ── 3. ResultsScreen Tests ─────────────────────────────────────────────
@@ -203,13 +205,17 @@ def test_settings_screen_all_engine_parameters_and_segmented_enrichment():
     assert any("Rate 5 stars" in t for t in texts)
     assert any("More apps from Kiri" in t for t in texts)
 
-    # Check Email parameters
-    # Detection-method filter was removed with old holehe — holehe-v2
-    # validators carry no method metadata.
+    # Check Email parameters — every control maps to a UserScanner option.
     assert not any("Detection Method Filter" in t for t in texts)
+    assert not any("Adobe probe" in t for t in texts)
     assert any("TLS Fingerprint" in t for t in texts)
     assert any("Retry Blocked Checks" in t for t in texts)
     assert any("Email Concurrency" in t for t in texts)
+    assert any("Loud Checks" in t for t in texts)
+    assert any("Review Pivots After Email" in t for t in texts)
+    assert any("Pivot Links" in t for t in texts)
+    assert any("Pivot Emails" in t for t in texts)
+    assert any("Profile Photos in Email PDF" in t for t in texts)
 
     # Check Maigret scan parameters
     assert any("Recursive OSINT Search" in t for t in texts)

@@ -21,6 +21,7 @@ from components.targets_card import TargetsCard
 from core import tokens
 from core.constants import (
     APP_NAME,
+    EMAIL_CONCURRENCY_RANGE,
     EMAIL_FINGERPRINTS,
     ERR_INVALID_EMAIL,
     ERR_INVALID_PHONE,
@@ -31,11 +32,12 @@ from core.constants import (
     MSG_SEARCH_OFFLINE,
     PHONE_CONCURRENCY_RANGE,
     PHONE_TIMEOUT_RANGE,
+    STORAGE_EMAIL_ALLOW_LOUD,
+    STORAGE_EMAIL_CONCURRENCY,
     STORAGE_EMAIL_FINGERPRINT,
     STORAGE_EMAIL_TIMEOUT,
     STORAGE_EXCLUSIONS,
     STORAGE_HISTORY,
-    STORAGE_NO_PASSWORD_RECOVERY,
     STORAGE_NSFW,
     STORAGE_PHONE_CONCURRENCY,
     STORAGE_PHONE_REGION,
@@ -203,6 +205,7 @@ def _category_chip(
     color: str,
     is_active: bool,
     on_click=None,
+    tooltip: str | None = None,
 ) -> ft.Control:
     """Material 3 Chip — replaces hand-rolled Container pill."""
     if on_click is not None:
@@ -225,6 +228,7 @@ def _category_chip(
             else ft.Colors.TRANSPARENT,
             show_checkmark=False,
             on_select=on_click,
+            tooltip=tooltip,
         )
     # Informational — stay enabled with explicit styling (never disabled grey on grey)
     return ft.Chip(
@@ -241,6 +245,7 @@ def _category_chip(
         ),
         show_checkmark=False,
         on_select=lambda e: None,
+        tooltip=tooltip,
     )
 
 
@@ -614,18 +619,41 @@ def HomeScreen(banner: Control | None = None) -> Control:
 
         asyncio.create_task(_save())
 
-    def _toggle_password_recovery(e):
-        new_val = not state.no_password_recovery
-        state.no_password_recovery = new_val
+    def _cycle_email_concurrency(e):
+        low, high = EMAIL_CONCURRENCY_RANGE
+        values = [v for v in (4, 8, 12, 16, 20, 25, 30) if low <= v <= high]
+        current = int(getattr(state, "email_concurrency", 12))
+        next_value = (
+            values[(values.index(current) + 1) % len(values)]
+            if current in values
+            else values[0]
+        )
+        state.email_concurrency = next_value
         state.progress_version += 1
 
         async def _save():
             try:
                 from services.storage_service import get_storage
 
-                storage = get_storage(_get_page())
-                await storage.set(
-                    STORAGE_NO_PASSWORD_RECOVERY, "true" if new_val else "false"
+                await get_storage(_get_page()).set(
+                    STORAGE_EMAIL_CONCURRENCY, str(next_value)
+                )
+            except Exception:
+                pass
+
+        asyncio.create_task(_save())
+
+    def _toggle_email_loud(e):
+        new_val = not bool(getattr(state, "email_allow_loud", False))
+        state.email_allow_loud = new_val
+        state.progress_version += 1
+
+        async def _save():
+            try:
+                from services.storage_service import get_storage
+
+                await get_storage(_get_page()).set(
+                    STORAGE_EMAIL_ALLOW_LOUD, "true" if new_val else "false"
                 )
             except Exception:
                 pass
@@ -901,6 +929,12 @@ def HomeScreen(banner: Control | None = None) -> Control:
             ),
         ]
     elif is_email_mode:
+        from services import user_scanner_email
+
+        loud_on = bool(getattr(state, "email_allow_loud", False))
+        loud_n = user_scanner_email.loud_count(
+            bool(getattr(state, "nsfw_enabled", True))
+        )
         chips = [
             _category_chip(
                 icon=ft.Icons.TIMER_OUTLINED,
@@ -910,17 +944,22 @@ def HomeScreen(banner: Control | None = None) -> Control:
                 on_click=_cycle_email_timeout,
             ),
             _category_chip(
-                icon=ft.Icons.LOCK_RESET_ROUNDED
-                if not state.no_password_recovery
-                else ft.Icons.LOCK_OUTLINE_ROUNDED,
-                label="Adobe probe: ON"
-                if not state.no_password_recovery
-                else "Adobe probe: SKIP",
-                color=AppColors.PRIMARY
-                if not state.no_password_recovery
-                else AppColors.GREY,
-                is_active=not state.no_password_recovery,
-                on_click=_toggle_password_recovery,
+                icon=ft.Icons.SPEED_ROUNDED,
+                label=f"Concurrency: {getattr(state, 'email_concurrency', 12)}",
+                color=AppColors.PRIMARY,
+                is_active=True,
+                on_click=_cycle_email_concurrency,
+            ),
+            _category_chip(
+                icon=ft.Icons.NOTIFICATIONS_ACTIVE_ROUNDED,
+                label="Loud checks: ON" if loud_on else "Loud checks: OFF",
+                color=AppColors.WARNING if loud_on else AppColors.GREY,
+                is_active=loud_on,
+                on_click=_toggle_email_loud,
+                tooltip=(
+                    f"{loud_n} validators can send recovery emails or notify "
+                    + ("the target. Tap to turn off." if loud_on else "the target. Tap to enable.")
+                ),
             ),
             _category_chip(
                 icon=ft.Icons.SECURITY_ROUNDED,
@@ -928,6 +967,7 @@ def HomeScreen(banner: Control | None = None) -> Control:
                 color=AppColors.PRIMARY_LIGHT,
                 is_active=True,
                 on_click=_cycle_email_fingerprint,
+                tooltip="TLS profile for impersonation-backed validators.",
             ),
         ]
     else:

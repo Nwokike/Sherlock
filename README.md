@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  Three-mode OSINT — hunt usernames across a live 11,000+ network database, emails across 180+ platforms, and phone numbers through offline numbering metadata plus phonsint's silent checks
+  Three-mode OSINT — hunt usernames across a live 11,000+ network database, emails across every installed UserScanner validator, and phone numbers through offline numbering metadata plus phonsint's silent checks
 </p>
 
 <p align="center">
@@ -41,9 +41,9 @@
 | Capability | Description |
 | :--- | :--- |
 | **11,000+ Username Networks (live)** | Username OSINT via the Maigret engine — GitHub, Instagram, Discord, Telegram, SoundCloud, and thousands more across international, regional, and specialized networks. The app shows the exact live database count, which grows when you update the database. Recursive search expands from discovered IDs. |
-| **180+ Email Platforms** | Email OSINT via `holehe` — registration checks with masked recovery email + phone hints and honest Unavailable/Rate-Limited separation. |
+| **Email Platforms (UserScanner)** | Email OSINT via `user-scanner` — every installed validator (220 at this release), with masked recovery email + phone hints and honest Unavailable/Rate-Limited separation. Loud checks are opt-in and counted live. |
 | **Phone Intelligence (Beta)** | Offline `phonenumbers` metadata (E.164, region, carrier allocation, timezone, line type) plus every installed `phonsint` validator — social, auth, shopping, and CRM registration checks with masked recovery email, display name, avatar, and regional datacenter hints. |
-| **TLS Profile Email Checks** | curl-cffi profiles (Chrome 150 desktop / Chrome 131 Android / Chrome 120) for holehe-v2's 18 impersonation-backed validators; the other 163 use plain HTTP (mostly HTTP/1.1). |
+| **TLS Profile Email Checks** | curl-cffi profiles (Chrome 150 desktop / Chrome 131 Android / Chrome 120) for UserScanner's impersonation-backed validators; the rest use plain HTTP. |
 | **Profile Enrichment** | `socid-extractor` (272 schemes) — avatar, bio, followers, location, company, verified, personal links. Basic (fast) / Full (API mutations) modes. |
 | **Intelligence Dossiers** | Gold PDF Dossier, XMind Mind Map (.xmind), Identity Network Analysis, JSON, CSV, and TXT exports — all generated on-device. |
 | **AI Analysis Export** | Optional narrative investigation summary produced through the built-in LM Router and saved as Markdown — no API key and no cloud account. The report is sent to the model you select. |
@@ -63,7 +63,7 @@
   </tr>
   <tr>
     <td align="center"><em>Username search across 11,000+ social networks with quick scan options.</em></td>
-    <td align="center"><em>Email lookup across 180+ platforms with password recovery checks.</em></td>
+    <td align="center"><em>Email lookup across every installed UserScanner validator with optional loud checks.</em></td>
   </tr>
 </table>
 
@@ -105,12 +105,13 @@
 ## Features
 
 - **Gold-Branded Design System** — Solarized Light (Pure White) and Monokai themes aligned to the bronze-gold detective logo. `ScrollbarTheme` / `ChipTheme` / `TabBarTheme` / `CardTheme` / `PageTransitionsTheme` unified in `AppTheme`.
-- **Three-Mode OSINT (Phone Beta)** — Username (Maigret, live 11,000+ networks), Email (holehe-v2), and Phone (phonenumbers + every installed phonsint validator) with a material `SegmentedButton` pill and type-ahead `SearchBar`. Phone mode exposes region, category, module, timeout, and concurrency options.
+- **Three-Mode OSINT (Phone Beta)** — Username (Maigret, live 11,000+ networks), Email (UserScanner), and Phone (phonenumbers + every installed phonsint validator) with a material `SegmentedButton` pill and type-ahead `SearchBar`. Phone mode exposes region, category, module, timeout, and concurrency options; email mode exposes categories, modules, loud checks, timeout, concurrency, TLS, retries, and pivot review.
 - **Profile Enrichment** — `socid-extractor` post-scan enrichment: avatar guard (`https` only), bio, followers, location, company, verified badge, personal link — Basic/Full modes via `mutate_url` API schemes.
 - **Live Text-Search Filters** — Instantly filter thousands of results as the scanner runs. `ListView(build_controls_on_demand=True)` virtualization + `SelectionArea` long-press. Results sort A–Z by platform.
 - **Tap-to-Open + Share + Haptic** — Tap result → browser; copy/share via `Clipboard` + `Share`; `HapticFeedback` on search/copy/share.
-- **Network & Proxy** — Maigret proxy support via Settings → Network & Proxy (`socks5://` / `http://`).
-- **Email Concurrency + Filters** — Slider 4–30, Found-Only toggle, TLS-profile choice, a one-pass retry of blocked checks, and an optional Adobe recovery-probe skip.
+- **Network & Proxy** — Maigret proxy support via Settings → Network & Proxy (`socks5://` / `http://`), plus an optional proxy pool that rotates one proxy per email scan.
+- **Email Options + Pivots** — Concurrency 4–30, Found-Only, TLS profile, retry of blocked checks, opt-in loud validators, category/module scopes, and PDF profile photos. Finished results expose handles and addresses as one-tap username/email pivots.
+- **Breach Intelligence** — Consent-gated Hudson Rock checks for username and email results; the target is only sent after you press Query.
 - **Recursive Results Stay Whole** — Discovered IDs are scanned without replacing the primary result set; each secondary find carries a `via <id>` tag.
 - **Concurrent Username + Email** — The two engines are independent, so a username scan and an email scan can run together; a second scan of the same type is blocked instead of silently cancelling the live one.
 - **Full-Database Background Scans (11,000+ live sites)** — A full sweep can take several minutes, so `flet-notifications` keeps it running in the background with a `dataSync` foreground service, live progress, and Cancel. Completion/failure alerts open the same Results; the screen wake lock releases when the app leaves the screen, while a partial CPU wake lock keeps the scan running. A recreated activity reattaches to the live job and the same Results surface.
@@ -131,8 +132,8 @@
 | Layer | Technology | Purpose |
 | :--- | :--- | :--- |
 | **Frontend** | Flet 1.1.4 (Flutter 3.47) on Python 3.14 | Cross-platform UI — `SegmentedButton`, `Chip`, `Banner`, `BottomSheet`, `Dismissible`, `Markdown` + services (`HapticFeedback`, `Share`, `Connectivity`) |
-| **Scan Core** | `maigret 0.6.7` (live 11,000+ sites) + `holehe-v2 1.0.3` (181 validators) + `phonenumbers 9.0.44` / `phonsint 0.1.0` | Username, Email, and Phone OSINT on isolated worker threads with private event loops |
-| **Email TLS** | `curl-cffi 0.16.3` (Chrome 150 / Android 131 / 120 profiles) | TLS profile for the 18 impersonation-backed holehe-v2 checks |
+| **Scan Core** | `maigret 0.6.7` (live 11,000+ sites) + `user-scanner 1.5.2.7` (every installed email validator) + `phonenumbers 9.0.44` / `phonsint 0.1.0` | Username, Email, and Phone OSINT on isolated worker threads with private event loops |
+| **Email TLS** | `curl-cffi 0.16.3` (Chrome 150 / Android 131 / 120 profiles) | TLS profile for UserScanner's impersonation-backed checks |
 | **Enrichment** | `socid-extractor 0.1.2` (272 schemes) | Post-scan avatar/bio/metrics via `batch_enrich` (Basic/Full `use_mutations`) |
 | **Reports** | `reportlab` + `xmind` + `networkx` | Gold PDF dossiers, XMind mind maps, identity network analytics |
 | **Ads** | `flet-ads 1.1.4` | `BannerAd 320×50` + `InterstitialAd` (every search, preload rotation) + UMP `ConsentManager` |
@@ -146,7 +147,7 @@
 graph TB
     subgraph SHERLOCK_CLIENT ["📱 SHERLOCK CLIENT (Local-First Dual OSINT App)"]
         UI["🎨 Flet 1.1.4 Reactive UI (Home | History | Settings | Social Networks)"]
-        Engine["⚙️ Maigret + holehe Engines (isolated worker threads)"]
+        Engine["⚙️ Maigret + UserScanner Engines (isolated worker threads)"]
         Enrich["✨ socid-extractor Enrichment (Basic/Full)"]
         Cache["⚡ 6-Layer On-Device Cache"]
         Storage["💾 .flet Storage (atomic JSON)"]
@@ -157,7 +158,7 @@ graph TB
     end
 
     subgraph GLOBAL_RESOURCES ["🌐 EDGE DATABASE & PROVIDERS"]
-        Targets["🎯 11,000+ Social (live) + 180+ Email Servers (HTTPS)"]
+        Targets["🎯 11,000+ Social (live) + every installed email validator (HTTPS)"]
     end
 
     Engine ==>|HTTPS GET/POST| Targets
@@ -174,7 +175,7 @@ To optimize execution speed, tune the sliders in Settings:
 | :--- | :---: | :---: | :--- |
 | **Top 500** | 500 ranked networks | **~30 Seconds** | Quick broad sweep of the biggest platforms |
 | **Top 1,000** | 1,000 ranked networks | **~1–2 Minutes** | Balanced coverage and speed |
-| **Email (holehe-v2)** | 181 validators | **10–30 s** | Use concurrency Slider 4–30; higher = faster but more rate-limits |
+| **Email (UserScanner)** | Every silent validator (169 of 220 installed at release; opt-in loud checks add the other 51) | **10–30 s** | Use concurrency Slider 4–30; higher = faster but more rate-limits |
 | **Phone (phonsint)** | Every installed phone validator | **10–30 s** | Silent checks; tune timeout/concurrency and scope to categories or modules |
 | **Full Sweep** | Full live database | **4–8 Minutes** | Deep exhaustive OSINT reports and full footprint audits |
 

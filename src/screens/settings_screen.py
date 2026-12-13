@@ -43,9 +43,16 @@ from core.constants import (
     STORAGE_COOKIES_PATH,
     STORAGE_DEEP_ENRICH,
     STORAGE_DNS_RESOLVER,
+    STORAGE_EMAIL_ALLOW_LOUD,
+    STORAGE_EMAIL_CATEGORIES,
     STORAGE_EMAIL_CONCURRENCY,
+    STORAGE_EMAIL_CROSS_EMAILS,
+    STORAGE_EMAIL_CROSS_LINKS,
+    STORAGE_EMAIL_CROSS_SCAN,
     STORAGE_EMAIL_FINGERPRINT,
+    STORAGE_EMAIL_MODULES,
     STORAGE_EMAIL_ONLY_FOUND,
+    STORAGE_EMAIL_PDF_MEDIA,
     STORAGE_EMAIL_RETRY,
     STORAGE_EMAIL_TIMEOUT,
     STORAGE_ENRICHMENT_MODE,
@@ -58,7 +65,6 @@ from core.constants import (
     STORAGE_LOCAL_DB,
     STORAGE_MANIFEST,
     STORAGE_MAX_CONNECTIONS,
-    STORAGE_NO_PASSWORD_RECOVERY,
     STORAGE_NSFW,
     STORAGE_PERMUTE,
     STORAGE_PHONE_CATEGORIES,
@@ -66,6 +72,7 @@ from core.constants import (
     STORAGE_PHONE_MODULES,
     STORAGE_PHONE_REGION,
     STORAGE_PHONE_TIMEOUT,
+    STORAGE_PROXY_POOL,
     STORAGE_PROXY_URL,
     STORAGE_RECURSIVE_SEARCH,
     STORAGE_RETRIES,
@@ -420,6 +427,42 @@ def SettingsScreen(banner: Control | None = None) -> Control:
             _persist(STORAGE_EMAIL_RETRY, "true" if val else "false")
         )
 
+    def _toggle_email_loud(val: bool):
+        state.email_allow_loud = bool(val)
+        asyncio.create_task(
+            _persist(STORAGE_EMAIL_ALLOW_LOUD, "true" if val else "false")
+        )
+
+    def _on_email_categories(val: str):
+        items = [item.strip() for item in (val or "").split(",") if item.strip()]
+        state.email_categories = items
+        asyncio.create_task(_persist(STORAGE_EMAIL_CATEGORIES, ",".join(items)))
+
+    def _on_email_modules(val: str):
+        items = [item.strip() for item in (val or "").split(",") if item.strip()]
+        state.email_modules = items
+        asyncio.create_task(_persist(STORAGE_EMAIL_MODULES, ",".join(items)))
+
+    def _toggle_email_cross_scan(val: bool):
+        state.email_cross_scan = bool(val)
+        asyncio.create_task(
+            _persist(STORAGE_EMAIL_CROSS_SCAN, "true" if val else "false")
+        )
+
+    def _on_email_cross_links(val: str):
+        state.email_cross_links = val
+        asyncio.create_task(_persist(STORAGE_EMAIL_CROSS_LINKS, val))
+
+    def _on_email_cross_emails(val: str):
+        state.email_cross_emails = val
+        asyncio.create_task(_persist(STORAGE_EMAIL_CROSS_EMAILS, val))
+
+    def _toggle_email_pdf_media(val: bool):
+        state.email_pdf_media = bool(val)
+        asyncio.create_task(
+            _persist(STORAGE_EMAIL_PDF_MEDIA, "true" if val else "false")
+        )
+
     def _on_phone_timeout_change(val: str):
         state.phone_timeout = clamp_range(int(val), PHONE_TIMEOUT_RANGE)
         asyncio.create_task(
@@ -462,6 +505,29 @@ def SettingsScreen(banner: Control | None = None) -> Control:
             return
         state.proxy_url = cleaned
         asyncio.create_task(_persist(STORAGE_PROXY_URL, cleaned))
+
+    def _on_proxy_pool_change(val: str):
+        items = [
+            item.strip()
+            for item in (val or "").replace("\n", ",").split(",")
+            if item.strip()
+        ]
+        bad = [
+            item
+            for item in items
+            if not item.lower().startswith(
+                ("http://", "https://", "socks5://", "socks5h://")
+            )
+        ]
+        if bad:
+            show_snack(
+                page,
+                f"Invalid proxy in pool: {bad[0]} — use http://, https://, or socks5://",
+                bgcolor=AppColors.WARNING,
+            )
+            return
+        state.proxy_pool = items
+        asyncio.create_task(_persist(STORAGE_PROXY_POOL, ",".join(items)))
 
     def _on_enrichment_mode_change(val: str):
         state.enrichment_mode = val
@@ -706,12 +772,6 @@ def SettingsScreen(banner: Control | None = None) -> Control:
             show_snack(
                 page, f"DB health failed: {exc}", bgcolor=AppColors.ERROR, duration=8000
             )
-
-    def _toggle_no_password_recovery(val: bool):
-        state.no_password_recovery = val
-        asyncio.create_task(
-            _persist(STORAGE_NO_PASSWORD_RECOVERY, "true" if val else "false")
-        )
 
     def _on_scan_depth_change(val: str):
         state.scan_depth = val
@@ -999,14 +1059,31 @@ def SettingsScreen(banner: Control | None = None) -> Control:
         )
     scan_card = _settings_card(scan_controls)
 
-    # Email Intelligence (Holehe + curl-cffi)
+    # Email Intelligence (UserScanner)
+    from services import user_scanner_email
+
+    email_categories = user_scanner_email.category_names(
+        bool(getattr(state, "nsfw_enabled", True)),
+        bool(getattr(state, "email_allow_loud", False)),
+    )
+    email_modules = user_scanner_email.module_names(
+        bool(getattr(state, "nsfw_enabled", True)),
+        bool(getattr(state, "email_allow_loud", False)),
+    )
+    email_active_count = user_scanner_email.module_count(
+        bool(getattr(state, "nsfw_enabled", True)),
+        bool(getattr(state, "email_allow_loud", False)),
+    )
+    email_loud_count = user_scanner_email.loud_count(
+        bool(getattr(state, "nsfw_enabled", True))
+    )
     email_card = _settings_card(
         [
             _setting_row(
                 ft.Icons.SECURITY_ROUNDED,
                 "TLS Fingerprint",
-                "Profile for the 18 impersonation-backed checks — the other "
-                "163 use plain HTTP (mostly HTTP/1.1)",
+                "Applies to the impersonation-backed validators; the rest use "
+                "plain HTTP",
                 pill_dropdown(
                     "Fingerprint",
                     ft.Icons.SECURITY_ROUNDED,
@@ -1024,7 +1101,7 @@ def SettingsScreen(banner: Control | None = None) -> Control:
             _setting_row(
                 ft.Icons.ALTERNATE_EMAIL_ROUNDED,
                 "Email Request Timeout",
-                "Max wait time per email check (holehe)",
+                "Max wait time per email check (UserScanner)",
                 ft.Slider(
                     value=float(state.email_timeout),
                     min=EMAIL_TIMEOUT_RANGE[0],
@@ -1061,6 +1138,67 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                 height=1,
                 color=ft.Colors.with_opacity(tokens.OPACITY_SUBTLE, ft.Colors.OUTLINE),
             ),
+            ft.Container(
+                content=ft.TextField(
+                    text_input_action=ft.TextInputAction.DONE,
+                    value=",".join(getattr(state, "email_categories", None) or []),
+                    hint_text=", ".join(email_categories) or "all categories",
+                    label="Email Categories",
+                    helper="Comma-separated UserScanner categories; empty = all",
+                    prefix_icon=ft.Icons.CATEGORY_ROUNDED,
+                    text_size=tokens.FONT_SM,
+                    content_padding=tokens.SPACE_SM,
+                    bgcolor=ft.Colors.SURFACE,
+                    filled=True,
+                    on_submit=lambda e: _on_email_categories(e.control.value),
+                    on_blur=lambda e: _on_email_categories(e.control.value),
+                ),
+                padding=ft.Padding(
+                    tokens.SPACE_LG, tokens.SPACE_MD, tokens.SPACE_LG, tokens.SPACE_MD
+                ),
+            ),
+            ft.Divider(
+                height=1,
+                color=ft.Colors.with_opacity(tokens.OPACITY_SUBTLE, ft.Colors.OUTLINE),
+            ),
+            ft.Container(
+                content=ft.TextField(
+                    text_input_action=ft.TextInputAction.DONE,
+                    value=",".join(getattr(state, "email_modules", None) or []),
+                    hint_text=", ".join(email_modules[:8]) or "all modules",
+                    label="Only Email Modules",
+                    helper="Comma-separated validator names; empty = all active checks",
+                    prefix_icon=ft.Icons.EXTENSION_ROUNDED,
+                    text_size=tokens.FONT_SM,
+                    content_padding=tokens.SPACE_SM,
+                    bgcolor=ft.Colors.SURFACE,
+                    filled=True,
+                    on_submit=lambda e: _on_email_modules(e.control.value),
+                    on_blur=lambda e: _on_email_modules(e.control.value),
+                ),
+                padding=ft.Padding(
+                    tokens.SPACE_LG, tokens.SPACE_MD, tokens.SPACE_LG, tokens.SPACE_MD
+                ),
+            ),
+            ft.Divider(
+                height=1,
+                color=ft.Colors.with_opacity(tokens.OPACITY_SUBTLE, ft.Colors.OUTLINE),
+            ),
+            _setting_row(
+                ft.Icons.NOTIFICATIONS_ACTIVE_ROUNDED,
+                "Loud Checks",
+                f"Run the {email_loud_count} validators that may send recovery emails or notify the target. "
+                f"{email_active_count} checks are active now.",
+                ft.Switch(
+                    value=bool(getattr(state, "email_allow_loud", False)),
+                    on_change=lambda e: _toggle_email_loud(e.control.value),
+                    active_color=ft.Colors.ERROR,
+                ),
+            ),
+            ft.Divider(
+                height=1,
+                color=ft.Colors.with_opacity(tokens.OPACITY_SUBTLE, ft.Colors.OUTLINE),
+            ),
             _setting_row(
                 ft.Icons.RESTART_ALT_ROUNDED,
                 "Retry Blocked Checks",
@@ -1069,6 +1207,76 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                 ft.Switch(
                     value=getattr(state, "email_retry_failed", False),
                     on_change=lambda e: _toggle_email_retry(e.control.value),
+                    active_color=ft.Colors.PRIMARY,
+                ),
+            ),
+            ft.Divider(
+                height=1,
+                color=ft.Colors.with_opacity(tokens.OPACITY_SUBTLE, ft.Colors.OUTLINE),
+            ),
+            _setting_row(
+                ft.Icons.ALT_ROUTE_ROUNDED,
+                "Review Pivots After Email",
+                "Show the handles and addresses the email results exposed when a scan finishes",
+                ft.Switch(
+                    value=bool(getattr(state, "email_cross_scan", False)),
+                    on_change=lambda e: _toggle_email_cross_scan(e.control.value),
+                    active_color=ft.Colors.PRIMARY,
+                ),
+            ),
+            ft.Divider(
+                height=1,
+                color=ft.Colors.with_opacity(tokens.OPACITY_SUBTLE, ft.Colors.OUTLINE),
+            ),
+            _setting_row(
+                ft.Icons.LINK_ROUNDED,
+                "Pivot Links",
+                "Which profile links may appear as username targets",
+                pill_dropdown(
+                    "Links",
+                    ft.Icons.LINK_ROUNDED,
+                    ["all", "verified", "none"],
+                    getattr(state, "email_cross_links", "all"),
+                    _on_email_cross_links,
+                    labels={
+                        "all": "All links",
+                        "verified": "Verified links",
+                        "none": "No links",
+                    },
+                ),
+            ),
+            ft.Divider(
+                height=1,
+                color=ft.Colors.with_opacity(tokens.OPACITY_SUBTLE, ft.Colors.OUTLINE),
+            ),
+            _setting_row(
+                ft.Icons.ALTERNATE_EMAIL_ROUNDED,
+                "Pivot Emails",
+                "Which addresses may appear as email targets",
+                pill_dropdown(
+                    "Emails",
+                    ft.Icons.ALTERNATE_EMAIL_ROUNDED,
+                    ["all", "verified", "none"],
+                    getattr(state, "email_cross_emails", "verified"),
+                    _on_email_cross_emails,
+                    labels={
+                        "all": "All addresses",
+                        "verified": "Verified addresses",
+                        "none": "No addresses",
+                    },
+                ),
+            ),
+            ft.Divider(
+                height=1,
+                color=ft.Colors.with_opacity(tokens.OPACITY_SUBTLE, ft.Colors.OUTLINE),
+            ),
+            _setting_row(
+                ft.Icons.IMAGE_ROUNDED,
+                "Profile Photos in Email PDF",
+                "Embed cached profile photos in the email PDF dossier",
+                ft.Switch(
+                    value=bool(getattr(state, "email_pdf_media", True)),
+                    on_change=lambda e: _toggle_email_pdf_media(e.control.value),
                     active_color=ft.Colors.PRIMARY,
                 ),
             ),
@@ -1089,50 +1297,6 @@ def SettingsScreen(banner: Control | None = None) -> Control:
             ft.Divider(
                 height=1,
                 color=ft.Colors.with_opacity(tokens.OPACITY_SUBTLE, ft.Colors.OUTLINE),
-            ),
-            _setting_row(
-                ft.Icons.PASSWORD_ROUNDED,
-                "Skip Adobe Recovery Probe",
-                "The only holehe-v2 validator (1 of 181) with password-"
-                "recovery metadata",
-                ft.Switch(
-                    value=state.no_password_recovery,
-                    on_change=lambda e: _toggle_no_password_recovery(e.control.value),
-                    active_color=ft.Colors.PRIMARY,
-                ),
-            ),
-            ft.Divider(
-                height=1,
-                color=ft.Colors.with_opacity(tokens.OPACITY_SUBTLE, ft.Colors.OUTLINE),
-            ),
-            _setting_row(
-                ft.Icons.TUNE_ROUNDED,
-                "Search Keywords",
-                "Comma-separated — matches get a KEYWORD badge on results",
-                ft.TextField(
-                    text_input_action=ft.TextInputAction.DONE,
-                    value=state.search_keywords or "",
-                    hint_text="osint, investigator, security",
-                    width=200,
-                    text_size=tokens.FONT_SM,
-                    content_padding=tokens.SPACE_SM,
-                    on_submit=lambda e: _on_keywords_change(e.control.value),
-                    on_blur=lambda e: _on_keywords_change(e.control.value),
-                ),
-            ),
-            ft.Divider(
-                height=1,
-                color=ft.Colors.with_opacity(tokens.OPACITY_SUBTLE, ft.Colors.OUTLINE),
-            ),
-            _setting_row(
-                ft.Icons.BOLT_ROUNDED,
-                "Deep Enrichment",
-                "Dig deeper on every found account (up to 3 extra API lookups each) — richer profile data; slower scans, more data usage",
-                ft.Switch(
-                    value=state.deep_enrich,
-                    on_change=lambda e: _on_deep_enrich_change(e.control.value),
-                    active_color=ft.Colors.PRIMARY,
-                ),
             ),
         ]
     )
@@ -1581,7 +1745,7 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                         ),
                         ft.Container(height=tokens.SPACE_XS),
                         ft.Text(
-                            "A UI for Maigret, holehe & phonsint.\nUsername, Email & Phone OSINT made easy.",
+                            "A UI for Maigret, UserScanner & phonsint.\nUsername, Email & Phone OSINT made easy.",
                             size=tokens.FONT_SM,
                             color=ft.Colors.with_opacity(
                                 tokens.OPACITY_DIM, ft.Colors.ON_SURFACE
@@ -1624,6 +1788,28 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                 ),
                 padding=ft.Padding(
                     tokens.SPACE_LG, tokens.SPACE_MD, tokens.SPACE_LG, tokens.SPACE_MD
+                ),
+            ),
+            ft.Container(
+                content=ft.TextField(
+                    text_input_action=ft.TextInputAction.DONE,
+                    value="\n".join(state.proxy_pool or []),
+                    hint_text="socks5://a:1080, http://b:8080 (one per scan)",
+                    label="Proxy Pool (optional)",
+                    helper="Comma or newline separated; used before the single proxy, rotating each email scan",
+                    multiline=True,
+                    min_lines=1,
+                    max_lines=3,
+                    prefix_icon=ft.Icons.SWAP_HORIZ_ROUNDED,
+                    text_size=tokens.FONT_SM,
+                    content_padding=tokens.SPACE_SM,
+                    bgcolor=ft.Colors.SURFACE,
+                    filled=True,
+                    on_submit=lambda e: _on_proxy_pool_change(e.control.value),
+                    on_blur=lambda e: _on_proxy_pool_change(e.control.value),
+                ),
+                padding=ft.Padding(
+                    tokens.SPACE_LG, 0, tokens.SPACE_LG, tokens.SPACE_MD
                 ),
             ),
             ft.Container(
@@ -1712,6 +1898,39 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                         e.control.selected[0] if e.control.selected else "full"
                     ),
                     show_selected_icon=False,
+                ),
+            ),
+            ft.Divider(
+                height=1,
+                color=ft.Colors.with_opacity(tokens.OPACITY_SUBTLE, ft.Colors.OUTLINE),
+            ),
+            _setting_row(
+                ft.Icons.TUNE_ROUNDED,
+                "Search Keywords",
+                "Comma-separated — matches get a KEYWORD badge on results",
+                ft.TextField(
+                    text_input_action=ft.TextInputAction.DONE,
+                    value=state.search_keywords or "",
+                    hint_text="osint, investigator, security",
+                    width=200,
+                    text_size=tokens.FONT_SM,
+                    content_padding=tokens.SPACE_SM,
+                    on_submit=lambda e: _on_keywords_change(e.control.value),
+                    on_blur=lambda e: _on_keywords_change(e.control.value),
+                ),
+            ),
+            ft.Divider(
+                height=1,
+                color=ft.Colors.with_opacity(tokens.OPACITY_SUBTLE, ft.Colors.OUTLINE),
+            ),
+            _setting_row(
+                ft.Icons.BOLT_ROUNDED,
+                "Deep Enrichment",
+                "Dig deeper on every found account (up to 3 extra API lookups each) — richer profile data; slower scans, more data usage",
+                ft.Switch(
+                    value=state.deep_enrich,
+                    on_change=lambda e: _on_deep_enrich_change(e.control.value),
+                    active_color=ft.Colors.PRIMARY,
                 ),
             ),
         ]

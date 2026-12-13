@@ -90,6 +90,8 @@ class ControllerMethods:
     # (identity-preserving across scan re-renders, flet 1.0 P1-2).
     open_sheet: Callable[[object], None] = _noop_dialog
     close_dialog: Callable[[], None] = _noop_sync
+    # Email results → Pivot Review sheet (AppShell-owned portal dialog).
+    show_email_pivots: Callable[[], None] = _noop_sync
     run_db_health: Callable[[int | None], Awaitable[dict]] = _noop_health
     update_database: Callable[[], Awaitable[dict]] = _noop_health
     database_stats: Callable[[], Awaitable[str]] = _noop_text

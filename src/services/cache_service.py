@@ -270,19 +270,31 @@ def _safe_name_component(raw: str) -> str:
 
 
 def results_fingerprint(found: list) -> str:
-    """Stable 16-hex fingerprint of a found-URL set.
+    """Stable 16-hex fingerprint of a result set.
 
-    Two scans of the same target that yield the same claimed accounts map
-    to the same fingerprint — so an unchanged re-export reuses the cached
+    Username rows fingerprint by profile URL; email rows are dicts and
+    fingerprint by platform, domain, status, and result URL so a changed
+    status can never reuse a stale cached report. Two scans that yield the
+    same accounts/statuses map to the same fingerprint and reuse the cached
     PDF/XMind instead of re-running ReportLab table layout.
     """
-    urls = sorted(
-        {
-            str(getattr(r, "url_user", "") or getattr(r, "url_main", "") or "")
-            for r in found
-        }
-    )
-    blob = "\n".join(urls).encode("utf-8")
+
+    def _row_key(r) -> str:
+        if isinstance(r, dict):
+            others = r.get("others") or {}
+            return "|".join(
+                str(part or "")
+                for part in (
+                    r.get("name"),
+                    r.get("domain"),
+                    others.get("status"),
+                    others.get("url"),
+                )
+            )
+        return str(getattr(r, "url_user", "") or getattr(r, "url_main", "") or "")
+
+    keys = sorted({_row_key(r) for r in found})
+    blob = "\n".join(keys).encode("utf-8")
     return hashlib.sha256(blob).hexdigest()[:16]
 
 

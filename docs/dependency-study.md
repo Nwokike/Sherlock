@@ -11,6 +11,48 @@
 
 ---
 
+## 0. 2.5.0 update — UserScanner replaces Holehe (2026-12-13)
+
+The historical sections below describe the 2.2/2.3 stack. Email is no longer
+Holehe-based:
+
+- **Dependency:** `holehe-v2` removed; `user-scanner 1.5.2.7` added (MIT,
+  pure-Python wheel, active upstream). Its transitive set (`httpx<0.29`,
+  `curl_cffi`, `socksio`, `colorama`, `rich`) was already installed, so the APK
+  delta is the validator sources, not new native libraries.
+- **Installed surface:** 220 email validators across 20 categories. 169 run by
+  default; 51 are *loud* (`LOUD_MODULES["email"]`) and are opt-in through the
+  app's Loud Checks switch (default off, live counts in Home and Settings).
+- **Root cause fixed:** the reporter's WomanLog false positive came from
+  Holehe's old `proactiveapp.com/account/login_native_v1` endpoint returning
+  HTTP 200 `INCORRECT_PASSWORD` for a nonexistent address, which Holehe mapped
+  to TAKEN. UserScanner posts to
+  `womanlog.com/womanlogweb/service/sessions_v1`, which returns HTTP 401
+  `EMAIL_NOT_FOUND`; the app now maps that to Not Registered. Verified live with
+  `sherlock-probe-9f3a7c2e@example.com`.
+- **Loader:** `importlib.resources.files("user_scanner").joinpath("email_scan")`
+  + package imports. `pkgutil.walk_packages` is not enough because
+  `email_scan/women_health/` has no `__init__.py`; `Path.glob` fails inside
+  Android's `sitepackages.zip`. Covered by a zip-package regression test.
+- **Not imported:** `user_scanner.core.email_orchestrator` (it monkeypatches
+  every `httpx` client constructor process-wide) and the MCP server. The
+  app-owned adapter replaces only
+  `user_scanner.core.impersonate.impersonate_request_async` with a
+  `curl_cffi.AsyncSession` contextvar so the 45 impersonation-backed validators
+  keep proxy, timeout, TLS fingerprint, and cancellation.
+- **Exposed options:** timeout, concurrency, TLS profile, NSFW scope,
+  categories, module allow-list, loud checks, retry of blocked checks, profile
+  photos in PDF, proxy pool rotation, pivot review (handles/addresses), and
+  consent-gated Hudson Rock breach intelligence. Cross-scan's CLI-only
+  depth/sweep batch orchestrator is deliberately not used; pivot review offers
+  the same extracted targets as one-tap scans on the app's cancellable engines.
+- **Removed dead controls:** `no_password_recovery` (the Adobe-only toggle from
+  the Holehe era), method filtering, and the unused cross-scan depth/sweep
+  state.
+- **Username stays Maigret:** UserScanner's 2,550 username modules are mostly
+  synchronous and run through a 250-thread executor; Maigret remains async,
+  covers 11,000+ live sites, and supports true per-scan cancellation.
+
 ## 0. Executive summary
 
 - The dependency bump (flet 0.86.5→1.0.1, maigret 0.6.5→0.6.6, holehe→holehe-v2 1.0.3) is
@@ -73,7 +115,7 @@ Android risks: keep ads behind `is_mobile()` (they raise on desktop/web); Inters
 
 ---
 
-## 2. P2 — holehe-v2 1.0.3 + curl-cffi 0.16.3
+## 2. P2 — holehe-v2 1.0.3 + curl-cffi 0.16.3 (historical — superseded by §0)
 
 ### Facts
 

@@ -1,8 +1,8 @@
 """Application-wide constants."""
 
 APP_NAME = "Sherlock"
-APP_VERSION = "2.4.0"
-APP_BUILD_NUMBER = 15
+APP_VERSION = "2.5.0"
+APP_BUILD_NUMBER = 16
 
 # ── Update & Distribution URLs ─────────────────────────────────────────
 UPDATE_CONFIG_URL = (
@@ -52,9 +52,16 @@ STORAGE_EMAIL_CONCURRENCY = "sherlock_email_concurrency"
 STORAGE_EMAIL_ONLY_FOUND = "sherlock_email_only_found"
 STORAGE_EMAIL_FINGERPRINT = "sherlock_email_fingerprint"
 STORAGE_EMAIL_RETRY = "sherlock_email_retry"
+STORAGE_EMAIL_ALLOW_LOUD = "sherlock_email_allow_loud"
+STORAGE_EMAIL_CATEGORIES = "sherlock_email_categories"
+STORAGE_EMAIL_MODULES = "sherlock_email_modules"
+STORAGE_EMAIL_CROSS_SCAN = "sherlock_email_cross_scan"
+STORAGE_EMAIL_CROSS_LINKS = "sherlock_email_cross_links"
+STORAGE_EMAIL_CROSS_EMAILS = "sherlock_email_cross_emails"
+STORAGE_EMAIL_PDF_MEDIA = "sherlock_email_pdf_media"
+STORAGE_PROXY_POOL = "sherlock_proxy_pool"
 STORAGE_PROXY_URL = "sherlock_proxy_url"
 STORAGE_ENRICHMENT_MODE = "sherlock_enrichment_mode"
-STORAGE_NO_PASSWORD_RECOVERY = "sherlock_no_pw_recovery"
 STORAGE_SEARCH_KEYWORDS = "sherlock_search_keywords"
 STORAGE_DEEP_ENRICH = "sherlock_deep_enrich"
 STORAGE_COOKIES_PATH = "sherlock_cookies_path"
@@ -122,7 +129,7 @@ PHONE_CONCURRENCY_RANGE = (1, 5)
 REQUEST_TIMEOUT_RANGE = (5, 60)
 MAX_CONNECTIONS_RANGE = (10, 100)
 
-# TLS profiles for holehe-v2's impersonation-backed validators (18 of 181).
+# TLS profiles for UserScanner's impersonation-backed validators.
 # `auto` follows the device class; the others are explicit curl_cffi targets.
 EMAIL_FINGERPRINTS: tuple[tuple[str, str], ...] = (
     ("auto", "Auto (device class)"),
@@ -160,11 +167,3 @@ MSG_ONLINE = "You're back online."
 MSG_SEARCH_OFFLINE = (
     "You're offline, so scans can't reach sites. Check your connection and try again."
 )
-
-# ── Email OSINT constants ─────────────────────────────────────────────
-# Validator names skipped by the "No Password Recovery" setting.
-# holehe-v2 dropped the per-module method metadata this list was derived
-# from; adobe is the only platform from the original set that still
-# ships a validator (mail_ru / odnoklassniki / samsung are absent from
-# v2's 181 modules — kept as no-ops in case they return).
-EMAIL_PW_RECOVERY_MODULES = frozenset({"adobe", "mail_ru", "odnoklassniki", "samsung"})

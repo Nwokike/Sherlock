@@ -1,13 +1,12 @@
 [project]
 name = "sherlock"
-version = "2.4.0"
+version = "2.5.0"
 description = "Sherlock: Hunt down social media accounts by username, email and phone across thousands of networks."
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
     "flet>=1.1.4",
     "flet-ads>=1.1.4",
-    "holehe-v2>=1.0.3",
     "httpx[http2,socks]>=0.28.1,<0.29",
     "maigret>=0.6.7",
     "socid-extractor>=0.1.2",
@@ -23,12 +22,13 @@ dependencies = [
     "xmind>=1.2.0",
     "flet-notifications>=1.1.4",
     "phonsint>=0.1.0",
+    "user-scanner>=1.5.2.7",
 ]
 
 [tool.flet]
 org = "ng.kiri"
 product = "Sherlock"
-build_number = 15
+build_number = 16
 
 [tool.flet.app]
 path = "src"
@@ -96,6 +96,8 @@ filterwarnings = [
 
 [dependency-groups]
 dev = [
+    "flet-cli>=1.1.4,<1.2",
+    "flet-desktop>=1.1.4,<1.2",
     "pytest>=9.2.0",
     "pytest-timeout>=2.4.0",
     "ruff>=0.17.6",
@@ -121,4 +123,9 @@ package_files = [
     "blinker/**",
     "itsdangerous/**",
     "asgiref/**",
+    # UserScanner: only email_scan validators and core helpers are imported.
+    # The 2,550 username modules (~11 MB) and the MCP server are unused —
+    # username search stays on Maigret (see docs/dependency-study.md §0).
+    "user_scanner/user_scan/**",
+    "user_scanner/mcp/**",
 ]

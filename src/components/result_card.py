@@ -68,7 +68,7 @@ def ResultCard(
     query_time: float | None = None,
     on_open: Callable[[str], None] | None = None,
     on_tap: Callable[[], None] | None = None,
-    # Email-mode extras (holehe fields)
+    # Email-mode extras (UserScanner fields)
     email_recovery: str | None = None,
     phone_number: str | None = None,
     others: dict | None = None,

@@ -1,7 +1,7 @@
 """Dynamic presentation model for arbitrary upstream OSINT data.
 
 The engines return whatever their schemes extract: maigret result objects,
-socid-extractor dicts (272 schemes and growing), holehe-v2 ``extra``/``media``
+socid-extractor dicts (272 schemes and growing), UserScanner ``extra``/``media``
 payloads. None of that has a fixed schema, so this module must never use a
 field allowlist. Every key is classified, humanised and formatted from generic
 token/value rules; unknown keys land in "Other" and are still rendered.

@@ -64,7 +64,7 @@ class AppState:
     is_online: bool = True
 
     # --- Search mode ---
-    # Username mode (sherlock-project engine) or email mode (holehe-v2 engine)
+    # Username mode (sherlock-project engine) or email mode (UserScanner engine)
     search_mode: str = MODE_USERNAME
 
     # --- Current search ---
@@ -132,7 +132,7 @@ class AppState:
     error_count: int = 0
 
     # --- Email OSINT results ---
-    # Stores list of holehe result dicts for the last email search
+    # Stores list of UserScanner result dicts for the last email search
     email_results: list | None = None
     email_results_address: str = ""
     email_found_count: int = 0
@@ -161,13 +161,20 @@ class AppState:
     email_timeout: int = 10
     email_concurrency: int = 12
     email_only_found: bool = False
-    # TLS profile for holehe-v2's 18 impersonation-backed validators.
+    # TLS profile for UserScanner's impersonation-backed validators.
     email_fingerprint: str = "auto"
     # Re-run rate-limited/unavailable validators once at half concurrency.
     email_retry_failed: bool = False
+    email_allow_loud: bool = False
+    email_categories: list | None = None
+    email_modules: list | None = None
+    email_cross_scan: bool = False
+    email_cross_links: str = "all"
+    email_cross_emails: str = "verified"
+    email_pdf_media: bool = True
     proxy_url: str = ""
+    proxy_pool: list | None = None
     enrichment_mode: str = "full"
-    no_password_recovery: bool = False
     # P3-3/P3-9 scan enrichment knobs
     search_keywords: str = ""
     deep_enrich: bool = False
@@ -309,6 +316,9 @@ class AppState:
         self.ignore_ids = []
         self.include_tags = []
         self.exclude_tags = []
+        self.proxy_pool = []
+        self.email_categories = []
+        self.email_modules = []
         self.phone_categories = []
         self.phone_modules = []
 

@@ -53,7 +53,7 @@ def build_identity_graph(
     - Target node (`target:<username>`)
     - Account nodes (`acc:<site_name>`) with URL and status
     - Shared evidence nodes:
-        - `email:<address>` (from holehe or socid enrichment)
+        - `email:<address>` (from UserScanner or socid enrichment)
         - `phone:<number>` (from recovery data)
         - `name:<fullname>` (from disclosed profile name)
         - `link:<url>` (from bio website links)

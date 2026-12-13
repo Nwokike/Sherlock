@@ -125,6 +125,7 @@ def HistoryScreen(banner: Control | None = None) -> Control:
                 ),
             ],
             actions_alignment=ft.MainAxisAlignment.END,
+            on_dismiss=lambda e: set_pending_dialog(None),
         )
         set_pending_dialog(dlg)
 

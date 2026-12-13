@@ -91,22 +91,24 @@ class TestEmailExport:
         assert "canva (canva.com): RATE_LIMITED" in text
         assert "oldsite (oldsite.com): UNAVAILABLE" in text
 
-    def test_username_only_formats_return_none(self):
+    def test_pdf_and_xmind_are_supported(self):
         from app_shell import _email_export_bytes
 
-        assert _email_export_bytes("pdf", _state()) is None
-        assert _email_export_bytes("xmind", _state()) is None
+        pdf = _email_export_bytes("pdf", _state())
+        assert pdf is not None and pdf.startswith(b"%PDF-")
+        xmind = _email_export_bytes("xmind", _state())
+        assert xmind is not None and xmind[:2] == b"PK"
 
-    def test_empty_rows_still_export(self):
+    def test_empty_rows_export_nothing(self):
         from app_shell import _email_export_bytes
 
         empty = _state(rows=[])
-        assert b"email" in _email_export_bytes("csv", empty)
-        assert b'"results": []' in _email_export_bytes("json", empty)
+        assert _email_export_bytes("csv", empty) is None
+        assert _email_export_bytes("json", empty) is None
 
 
 class TestV2ExtrasRendering:
-    """result_card renders holehe-v2 media/extra from the others dict."""
+    """result_card renders UserScanner media/extra from the others dict."""
 
     @staticmethod
     def _texts(card):
@@ -160,12 +162,13 @@ class TestV2ExtrasRendering:
 class _SheetController:
     def __init__(self):
         self.sheet = None
+        self.closed = False
 
     def open_sheet(self, sheet):
         self.sheet = sheet
 
     def close_dialog(self):
-        pass
+        self.closed = True
 
     async def show_interstitial(self):
         return True
@@ -194,17 +197,18 @@ def _tile_titles(sheet):
     ]
 
 
-def test_email_export_sheet_hides_username_only_formats():
+def test_email_export_sheet_offers_pdf_and_xmind():
     sheet = _export_sheet(
         MODE_EMAIL,
-        EmailSearchProgress(email="user@example.com", total_modules=181),
+        EmailSearchProgress(email="user@example.com", total_modules=220),
         ROWS,
     )
     titles = _tile_titles(sheet)
-    assert not any("PDF Intelligence Dossier" in title for title in titles)
-    assert not any("XMind Mind Map" in title for title in titles)
+    assert any("PDF Intelligence Dossier" in title for title in titles)
+    assert any("XMind Mind Map" in title for title in titles)
     assert any("CSV Spreadsheet" in title for title in titles)
     assert any("Markdown Report" in title for title in titles)
+    assert any("Hudson Rock" in title for title in titles)
 
 
 def test_username_export_sheet_keeps_pdf_and_xmind():
@@ -223,4 +227,22 @@ def test_email_export_sheet_works_after_focused_recheck():
     assert sheet is not None
     titles = _tile_titles(sheet)
     assert any("CSV Spreadsheet" in title for title in titles)
-    assert not any("PDF Intelligence Dossier" in title for title in titles)
+    assert any("PDF Intelligence Dossier" in title for title in titles)
+
+
+def test_export_sheet_clears_portal_state_when_dismissed():
+    """Swiping/backdrop dismissal must reset the dialog, not leave it stale."""
+    controller = _SheetController()
+    state.search_mode = MODE_EMAIL
+    state.search_progress = None
+    state.email_results[:] = ROWS
+    state.email_results_address = "user@example.com"
+    appbar = _build_appbar("results", 0, controller)
+    export = next(action for action in appbar.actions if action.tooltip == "Export")
+    export.on_click(None)
+    sheet = controller.sheet
+    assert sheet is not None
+    assert sheet.on_dismiss is not None
+    controller.closed = False
+    sheet.on_dismiss(None)
+    assert controller.closed is True

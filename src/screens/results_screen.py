@@ -3,7 +3,7 @@
 @ft.component — reads observable state.progress_version to re-render on each tick.
 
 In username mode: shows Found / Not Found / Errors tabs driven by sherlock-project.
-In email mode:    shows Found / Not Found / Rate Limited tabs driven by holehe.
+In email mode:    shows Found / Not Found / Rate Limited tabs driven by UserScanner.
 
 Both modes support: filter bar, stat cards, cancel, export.
 """
@@ -773,7 +773,7 @@ def ResultsScreen() -> Control:
             )
 
         # Apply only-found filter (method filtering was removed together
-        # with old holehe — holehe-v2 validators carry no method metadata)
+        # with the old email engine — UserScanner validators carry no method metadata)
         only_found = getattr(state, "email_only_found", False)
 
         raw_not_found = [] if only_found else raw_not_found

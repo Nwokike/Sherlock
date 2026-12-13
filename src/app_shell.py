@@ -31,15 +31,17 @@ def _should_show_onboarding(state) -> bool:
 
 
 def _email_export_bytes(format_type: str, app_state) -> bytes | None:
-    """CSV/JSON/TXT export for email-mode results (holehe-v2 dict rows).
+    """CSV/JSON/TXT/MD/HTML/PDF/XMind export for email-mode result rows.
 
-    PDF/XMind dossiers are username-mode (SiteResult-shaped) — returns
-    None for them so the caller shows visible guidance instead of failing.
+    Returns None only when the format is unsupported or the generator is
+    unavailable, so the caller can show visible guidance.
     """
-    if format_type not in ("csv", "json", "txt", "md", "html"):
+    if format_type not in ("csv", "json", "txt", "md", "html", "pdf", "xmind"):
         return None
     rows = list(app_state.email_results or [])
     addr = app_state.email_results_address or "unknown"
+    if not rows:
+        return None
     if format_type in ("md", "html"):
         from services.report_service import (
             generate_email_html_report,
@@ -52,6 +54,42 @@ def _email_export_bytes(format_type: str, app_state) -> bytes | None:
             else generate_email_markdown_report
         )
         return fn(addr, rows)
+
+    if format_type == "pdf":
+        from services.report_service import generate_email_pdf_report
+
+        # Email reports are small and their recovery details can change
+        # between scans without changing any status. Generate fresh rather
+        # than risk serving a stale cached dossier.
+        return generate_email_pdf_report(
+            addr,
+            rows,
+            media=bool(getattr(app_state, "email_pdf_media", True)),
+        )
+
+    if format_type == "xmind":
+        from pathlib import Path
+        from uuid import uuid4
+
+        from services.report_service import generate_email_xmind_case
+        from services.storage_service import get_cache_dir
+
+        # Unique per export inside the app cache (never /tmp, which may not
+        # be writable on Android): two same-target exports must not race for
+        # one deterministic cache filename.
+        reports = Path(get_cache_dir()) / "reports"
+        reports.mkdir(parents=True, exist_ok=True)
+        name = reports / f"sherlock_email_{uuid4().hex}.xmind"
+        try:
+            path = generate_email_xmind_case(addr, rows, output_path=name)
+            if not path or not Path(path).exists():
+                return None
+            return Path(path).read_bytes()
+        finally:
+            try:
+                name.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def _status_of(r) -> str:
         if r.get("exists"):
@@ -254,6 +292,316 @@ def _report_enrichments(progress, enrichments) -> dict:
 def _dashboard_scaffold(body: Control) -> Control:
     """Build the dashboard body container."""
     return ft.Container(content=body, expand=True)
+
+
+def _pivot_sheet(app_state, controller) -> ft.BottomSheet | None:
+    """Review card for handles/addresses the email results exposed."""
+    from services.pivots_service import build_review
+
+    review = build_review(
+        list(app_state.email_results or []),
+        target=app_state.email_results_address or "",
+        links=getattr(app_state, "email_cross_links", "all"),
+        emails=getattr(app_state, "email_cross_emails", "verified"),
+    )
+    if review.empty:
+        return None
+
+    def _scan_username(username: str):
+        from core.constants import MODE_USERNAME
+
+        controller.close_dialog()
+        app_state.search_mode = MODE_USERNAME
+        app_state.search_progress = app_state.username_progress
+        controller.show_results()
+        asyncio.create_task(controller.start_search(username))
+
+    def _scan_email(address: str):
+        from core.constants import MODE_EMAIL
+
+        controller.close_dialog()
+        app_state.search_mode = MODE_EMAIL
+        app_state.search_progress = app_state.email_progress
+        controller.show_results()
+        asyncio.create_task(controller.start_email_search(address))
+
+    kind_labels = {
+        "handle": "Reported handle",
+        "verified": "Verified link",
+        "link": "Profile link",
+    }
+    confidence_labels = {
+        "confirmed": "Confirmed",
+        "likely": "Likely",
+        "candidate": "Candidate",
+        "conflicting": "Conflicting",
+    }
+    rows: list[ft.Control] = [
+        ft.Container(
+            content=ft.Text(
+                f"Pivots from {app_state.email_results_address or 'this scan'}",
+                size=14,
+                weight=ft.FontWeight.W_600,
+            ),
+            padding=ft.Padding(16, 8, 16, 4),
+        ),
+        ft.Container(
+            content=ft.Text(
+                "Accounts and addresses these profiles exposed. "
+                "Scan any target with the app's existing engines.",
+                size=11,
+                color=ft.Colors.ON_SURFACE_VARIANT,
+            ),
+            padding=ft.Padding(16, 0, 16, 8),
+        ),
+    ]
+    for handle in review.handles:
+        sources = ", ".join(handle.sites[:3])
+        if len(handle.sites) > 3:
+            sources += f" +{len(handle.sites) - 3}"
+        rows.append(
+            ft.ListTile(
+                leading=ft.Icon(ft.Icons.PERSON_SEARCH_ROUNDED, color=AppColors.PRIMARY),
+                title=ft.Text(handle.username, weight=ft.FontWeight.W_600),
+                subtitle=ft.Text(
+                    f"{kind_labels.get(handle.kind, handle.kind)} · {sources}",
+                    size=11,
+                ),
+                trailing=ft.TextButton(
+                    "Scan username",
+                    on_click=lambda _e, name=handle.username: _scan_username(name),
+                ),
+            )
+        )
+    for pivot in review.emails:
+        sources = ", ".join(pivot.sources[:2])
+        if len(pivot.sources) > 2:
+            sources += f" +{len(pivot.sources) - 2}"
+        rows.append(
+            ft.ListTile(
+                leading=ft.Icon(ft.Icons.ALTERNATE_EMAIL_ROUNDED, color=AppColors.PRIMARY),
+                title=ft.Text(pivot.email, weight=ft.FontWeight.W_600),
+                subtitle=ft.Text(
+                    f"{confidence_labels.get(pivot.confidence, pivot.confidence)} · {sources}",
+                    size=11,
+                ),
+                trailing=ft.TextButton(
+                    "Scan email",
+                    on_click=lambda _e, addr=pivot.email: _scan_email(addr),
+                ),
+            )
+        )
+
+    return ft.BottomSheet(
+        content=ft.Container(
+            content=ft.ListView(rows, spacing=0),
+            height=460,
+            padding=ft.Padding(0, 8, 0, 16),
+        ),
+        scrollable=True,
+        show_drag_handle=True,
+        on_dismiss=lambda _e: controller.close_dialog(),
+    )
+
+
+def _hudson_flow(app_state, controller) -> None:
+    """Consent-gated Hudson Rock breach check for the current target."""
+    from core import tokens
+    from core.constants import MODE_EMAIL
+    from core.notify import show_snack
+    from services import hudson_service
+
+    is_email = app_state.search_mode == MODE_EMAIL
+    target = (
+        (
+            app_state.email_results_address
+            or getattr(app_state, "email_current", "")
+        )
+        if is_email
+        else (app_state.last_results_username or "")
+    ).strip()
+    if not target:
+        return
+
+    def _query():
+        controller.close_dialog()
+
+        async def _run():
+            page = None
+            try:
+                from flet import context
+
+                page = context.page
+            except Exception:
+                pass
+            if page is not None:
+                show_snack(page, f"Querying Hudson Rock for {target}…")
+            result = await hudson_service.search(target, is_email=is_email)
+            try:
+                controller.open_sheet(
+                    _hudson_result_dialog(result, controller, tokens)
+                )
+            except Exception as exc:
+                logger.warning("Hudson result dialog could not open: %s", exc)
+
+        asyncio.create_task(_run())
+
+    # A BottomSheet, like the export sheet it replaces: use_dialog can swap
+    # same-type dialogs in place but would leave a different-type predecessor
+    # open if both swapped inside one render.
+    consent = ft.BottomSheet(
+        content=ft.Container(
+            content=ft.Column(
+                [
+                    ft.Text(
+                        "Hudson Rock Breach Intelligence",
+                        size=tokens.FONT_MD,
+                        weight=ft.FontWeight.BOLD,
+                    ),
+                    ft.Text(
+                        "Hudson Rock is a third-party breach-intelligence service.",
+                        size=tokens.FONT_SM,
+                    ),
+                    ft.Text(
+                        f"Pressing Query sends “{target}” to "
+                        "cavalier.hudsonrock.com. They may log the query.",
+                        size=tokens.FONT_SM,
+                    ),
+                    ft.Text(
+                        "Results are shown once and are not cached or stored.",
+                        size=tokens.FONT_XS,
+                        color=ft.Colors.ON_SURFACE_VARIANT,
+                    ),
+                    ft.Row(
+                        [
+                            ft.TextButton(
+                                "Cancel",
+                                on_click=lambda _e: controller.close_dialog(),
+                            ),
+                            ft.FilledButton("Query", on_click=lambda _e: _query()),
+                        ],
+                        alignment=ft.MainAxisAlignment.END,
+                    ),
+                ],
+                spacing=tokens.SPACE_SM,
+                tight=True,
+            ),
+            padding=tokens.SPACE_LG,
+        ),
+        show_drag_handle=True,
+        on_dismiss=lambda _e: controller.close_dialog(),
+    )
+    controller.open_sheet(consent)
+
+
+def _hudson_result_dialog(result, controller, tokens) -> ft.AlertDialog:
+    """Render one Hudson Rock response in a scrollable dialog."""
+    cards: list[ft.Control] = []
+    if result.error:
+        cards.append(
+            ft.Text(
+                f"Query failed: {result.error}",
+                size=tokens.FONT_SM,
+                color=AppColors.ERROR,
+                selectable=True,
+            )
+        )
+    elif not result.found:
+        cards.append(
+            ft.Text(
+                "No infostealer infections found for this target.",
+                size=tokens.FONT_SM,
+                color=AppColors.SUCCESS,
+            )
+        )
+    else:
+        cards.append(
+            ft.Text(
+                f"{len(result.stealers)} infostealer infection(s) found",
+                size=tokens.FONT_SM,
+                weight=ft.FontWeight.W_600,
+                color=AppColors.ERROR,
+            )
+        )
+        for index, stealer in enumerate(result.stealers, 1):
+            facts = [
+                ("Stealer family", stealer.get("stealer_family")),
+                ("Date compromised", stealer.get("date_compromised")),
+                ("Operating system", stealer.get("operating_system")),
+                ("Computer name", stealer.get("computer_name")),
+            ]
+            antiviruses = stealer.get("antiviruses") or []
+            if isinstance(antiviruses, list) and antiviruses:
+                facts.append(("Antiviruses", ", ".join(str(a) for a in antiviruses)))
+            logins = stealer.get("top_logins") or []
+            if isinstance(logins, list) and logins:
+                facts.append(
+                    ("Sample logins", ", ".join(str(item) for item in logins[:5]))
+                )
+            rows = [
+                ft.Row(
+                    [
+                        ft.Text(
+                            f"{label}: ",
+                            size=tokens.FONT_XS,
+                            weight=ft.FontWeight.W_600,
+                        ),
+                        ft.Text(
+                            str(value or "Unknown"),
+                            size=tokens.FONT_XS,
+                            selectable=True,
+                            expand=True,
+                        ),
+                    ],
+                    spacing=2,
+                )
+                for label, value in facts
+            ]
+            cards.append(
+                ft.Container(
+                    content=ft.Column(
+                        [
+                            ft.Text(
+                                f"Infection #{index}",
+                                size=tokens.FONT_XS,
+                                weight=ft.FontWeight.BOLD,
+                                color=AppColors.ERROR,
+                            ),
+                            *rows,
+                        ],
+                        spacing=2,
+                        tight=True,
+                    ),
+                    padding=tokens.SPACE_SM,
+                    border_radius=tokens.RADIUS_SM,
+                    bgcolor=ft.Colors.with_opacity(
+                        0.06, ft.Colors.ON_SURFACE
+                    ),
+                )
+            )
+    cards.append(
+        ft.Text(
+            result.attribution,
+            size=tokens.FONT_XS,
+            color=ft.Colors.ON_SURFACE_VARIANT,
+            italic=True,
+        )
+    )
+    return ft.AlertDialog(
+        modal=True,
+        scrollable=True,
+        title=ft.Text("Hudson Rock Breach Intelligence"),
+        content=ft.Container(
+            content=ft.ListView(cards, spacing=tokens.SPACE_SM),
+            width=360,
+            height=420,
+        ),
+        actions=[
+            ft.TextButton("Close", on_click=lambda _e: controller.close_dialog())
+        ],
+        actions_alignment=ft.MainAxisAlignment.END,
+        on_dismiss=lambda _e: controller.close_dialog(),
+    )
 
 
 def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
@@ -492,8 +840,9 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                         report_bytes = _email_export_bytes(format_type, app_state)
                         if report_bytes is None:
                             raise ValueError(
-                                "PDF/XMind dossiers are username-mode — email "
-                                "results export as CSV, JSON, TXT, Markdown, or HTML"
+                                "That export format is not available for email "
+                                "results — use PDF, XMind, CSV, JSON, TXT, "
+                                "Markdown, or HTML"
                             )
                     elif format_type == "pdf":
                         from services.report_service import generate_pdf_dossier
@@ -1070,6 +1419,7 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                     ft.TextButton("Close", on_click=lambda e: controller.close_dialog()),
                 ],
                 actions_alignment=ft.MainAxisAlignment.END,
+                on_dismiss=lambda e: controller.close_dialog(),
             )
             controller.open_sheet(dlg)
 
@@ -1122,9 +1472,27 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                                     ),
                                 ),
                             ),
+                            ft.ListTile(
+                                title=ft.Text(
+                                    "Breach Intelligence (Hudson Rock)",
+                                    weight=ft.FontWeight.W_600,
+                                ),
+                                subtitle=ft.Text(
+                                    "Check infostealer exposure — sends the target after consent"
+                                ),
+                                leading=ft.Icon(
+                                    ft.Icons.SHIELD_ROUNDED,
+                                    color=AppColors.PRIMARY,
+                                ),
+                                visible=not is_phone_results,
+                                on_click=lambda e: (
+                                    controller.close_dialog(),
+                                    _hudson_flow(app_state, controller),
+                                ),
+                            ),
                             *(
                                 []
-                                if (is_email_results or is_phone_results)
+                                if is_phone_results
                                 else [
                                     ft.ListTile(
                                         title=ft.Text(
@@ -1259,6 +1627,7 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                 ),
                 scrollable=True,
                 show_drag_handle=True,
+                on_dismiss=lambda e: controller.close_dialog(),
             )
             controller.open_sheet(sheet)
 
@@ -1312,6 +1681,25 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
             or getattr(app_state.search_progress, "phone", None) is not None
         )
         _actions: list[ft.Control] = []
+        if is_email_results:
+            from services.pivots_service import build_review
+
+            _review = build_review(
+                list(app_state.email_results or []),
+                target=app_state.email_results_address or "",
+                links=getattr(app_state, "email_cross_links", "all"),
+                emails=getattr(app_state, "email_cross_emails", "verified"),
+            )
+            if not _review.empty:
+                _actions.append(
+                    ft.IconButton(
+                        icon=ft.Icons.ALT_ROUTE_ROUNDED,
+                        tooltip=f"Pivot review ({_review.count})",
+                        on_click=lambda _e: controller.open_sheet(
+                            _pivot_sheet(app_state, controller)
+                        ),
+                    )
+                )
         if not is_email_results and not is_phone_results:
             _actions.extend(
                 [
@@ -1435,13 +1823,31 @@ def AppShell() -> Control:
 
     controller = ft.use_context(ControllerMethodsCtx)
 
+    def _navigate(view: str):
+        """Leave the current screen with no stale sheet/dialog behind.
+
+        A portal dialog is page-level state: if navigation rerenders while
+        a client-dismissed dialog is still stored, `use_dialog` re-appends
+        it (the reported "export sheet keeps coming back" bug). Clearing
+        first makes navigation the single source of truth.
+        """
+        set_active_dialog(None)
+        set_active_view(view)
+
     # Inject view-local closures into the controller methods instance
-    controller.show_results = lambda: set_active_view("results")
-    controller.show_sites = lambda: set_active_view("sites")
-    controller.go_home = lambda: set_active_view("dashboard")
-    controller.back = lambda: set_active_view("dashboard")
+    controller.show_results = lambda: _navigate("results")
+    controller.show_sites = lambda: _navigate("sites")
+    controller.go_home = lambda: _navigate("dashboard")
+    controller.back = lambda: _navigate("dashboard")
     controller.open_sheet = lambda d: set_active_dialog(d)
     controller.close_dialog = lambda: set_active_dialog(None)
+
+    def _show_email_pivots():
+        sheet = _pivot_sheet(state, controller)
+        if sheet is not None:
+            set_active_dialog(sheet)
+
+    controller.show_email_pivots = _show_email_pivots
 
     def _system_back():
         # Owner: system/back button must never kill the single-view app.
@@ -1449,6 +1855,7 @@ def AppShell() -> Control:
         # settings/history tabs → home tab, home root → swallowed.
         if _should_show_onboarding(state):
             return
+        set_active_dialog(None)
         if active_view != "dashboard":
             controller.back()
         elif active_tab != 0:
@@ -1456,7 +1863,7 @@ def AppShell() -> Control:
 
     controller.handle_system_back = _system_back
     controller.show_history = lambda: (
-        set_active_view("dashboard"),
+        _navigate("dashboard"),
         set_active_tab(1),
     )
 
@@ -1505,6 +1912,7 @@ def AppShell() -> Control:
             def _on_tab_change(e):
                 idx = e.control.selected_index
                 logger.info("Navigated to tab '%s' (index %d)", _TAB_NAMES[idx], idx)
+                set_active_dialog(None)
                 set_active_tab(idx)
 
             page.views[0].navigation_bar = ft.NavigationBar(
@@ -1542,7 +1950,7 @@ def AppShell() -> Control:
         state.results_tab = state.pending_results_tab
         state.pending_view = None
         state.pending_target = ""
-        set_active_view(view)
+        _navigate(view)
         if view == "results" and target:
             live = (
                 state.email_searching

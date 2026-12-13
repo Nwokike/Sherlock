@@ -226,26 +226,32 @@ class TestOnDeviceFixes:
     """Regressions from the owner's Android field report (v2.2.0)."""
 
     def test_pkg_loader_matches_upstream_registry(self):
-        from holehe_v2.core.loader import load_validators as upstream
+        from user_scanner.core.helpers import load_categories, load_modules
 
-        from services.email_service import _load_validators_pkg
+        from services import user_scanner_email as us
 
-        ours = _load_validators_pkg()
-        theirs = upstream()
-        assert len(ours) == len(theirs) >= 180
+        upstream = sum(
+            len(load_modules(path)) for path in load_categories(is_email=True).values()
+        )
+        ours = us.load_modules(include_nsfw=True, allow_loud=True)
+        assert len(ours) == upstream >= 200
 
     def test_empty_validator_registry_raises_loudly(self, monkeypatch):
         import services.email_service as es
 
-        monkeypatch.setattr(es, "_holehe_modules", None)
-        monkeypatch.setattr(es, "_load_validators_pkg", lambda: {})
+        monkeypatch.setattr(es.user_scanner_email, "load_modules", lambda *_a, **_k: [])
+        with es._modules_lock:
+            es._module_cache.clear()
         svc = es.EmailService()
         try:
-            svc._load_modules()
+            svc._load_modules(True, False)
         except RuntimeError as exc:
             assert "0 modules" in str(exc) or "0 validators" in str(exc)
         else:
             raise AssertionError("empty registry must raise, not scan 0/0")
+        finally:
+            with es._modules_lock:
+                es._module_cache.clear()
 
     def test_db_health_handles_sites_list(self, monkeypatch):
         from types import SimpleNamespace

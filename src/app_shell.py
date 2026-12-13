@@ -414,11 +414,15 @@ def _hudson_flow(app_state, controller) -> None:
     is_email = app_state.search_mode == MODE_EMAIL
     target = (
         (
-            app_state.email_results_address
-            or getattr(app_state, "email_current", "")
+            getattr(app_state, "email_current", "")
+            or app_state.email_results_address
         )
         if is_email
-        else (app_state.last_results_username or "")
+        else (
+            getattr(app_state, "current_username", "")
+            or app_state.last_results_username
+            or ""
+        )
     ).strip()
     if not target:
         return
@@ -1715,15 +1719,16 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                     ),
                 ]
             )
-        _actions.append(
-            ft.IconButton(
-                icon=ft.Icons.SMART_TOY_ROUNDED,
-                tooltip="AI Analysis",
-                on_click=lambda e: _on_export_click("ai"),
+        if not is_phone_results:
+            _actions.append(
+                ft.IconButton(
+                    icon=ft.Icons.SHIELD_ROUNDED,
+                    tooltip="Breach intelligence (Hudson Rock)",
+                    on_click=lambda e: _hudson_flow(app_state, controller),
+                )
             )
-        )
-        # Export is available in both modes: email supports CSV/JSON/TXT/
-        # Markdown/HTML and AI analysis; the sheet hides username-only PDF/XMind.
+        # Export is available in every mode; the sheet hides formats that do
+        # not apply to the results being viewed.
         _actions.append(
             ft.IconButton(
                 icon=ft.Icons.DOWNLOAD_ROUNDED,

@@ -21,6 +21,29 @@ from core import constants
 
 logger = logging.getLogger("router")
 
+
+class _QuietLoopbackHealth(logging.Filter):
+    """Hide the 3-second /health poll from httpx's INFO request log.
+
+    The supervisor already reports real state changes; printing one line per
+    poll drowned out the scan log. Only loopback health requests are dropped —
+    every other HTTP request keeps its normal logging.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            message = record.getMessage()
+        except Exception:
+            return True
+        if "/health" not in message or "127.0.0.1" not in message:
+            return True
+        # Keep failing probe responses visible; only the successful 3-second
+        # poll line is noise.
+        return not (" 200 " in message or " 204 " in message)
+
+
+logging.getLogger("httpx").addFilter(_QuietLoopbackHealth())
+
 # Non-None only when THIS process embedded the server.
 _router_server: object | None = None
 _router_port: int | None = None

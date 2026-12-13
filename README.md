@@ -110,7 +110,7 @@
 - **Live Text-Search Filters** — Instantly filter thousands of results as the scanner runs. `ListView(build_controls_on_demand=True)` virtualization + `SelectionArea` long-press. Results sort A–Z by platform.
 - **Tap-to-Open + Share + Haptic** — Tap result → browser; copy/share via `Clipboard` + `Share`; `HapticFeedback` on search/copy/share.
 - **Network & Proxy** — Maigret proxy support via Settings → Network & Proxy (`socks5://` / `http://`), plus an optional proxy pool that rotates one proxy per email scan.
-- **Email Options + Pivots** — Concurrency 4–30, Found-Only, TLS profile, retry of blocked checks, opt-in loud validators, category/module scopes, and PDF profile photos. Finished results expose handles and addresses as one-tap username/email pivots.
+- **Email Options + Pivots** — Concurrency 4–30, Found-Only, TLS profile, retry of blocked checks, opt-in loud validators, category/module pickers, and PDF profile photos. Pivot review is on by default: finished results expose handles and addresses as one-tap username/email pivots.
 - **Breach Intelligence** — Consent-gated Hudson Rock checks for username and email results; the target is only sent after you press Query.
 - **Recursive Results Stay Whole** — Discovered IDs are scanned without replacing the primary result set; each secondary find carries a `via <id>` tag.
 - **Concurrent Username + Email** — The two engines are independent, so a username scan and an email scan can run together; a second scan of the same type is blocked instead of silently cancelling the live one.

@@ -17,6 +17,7 @@ from flet import Control
 from components.app_header import AppHeader
 from components.banner_ad import build_banner_ad
 from components.brand_icon import app_icon_image
+from components.multi_select_field import multi_select_field
 from components.pill_dropdown import pill_dropdown
 from components.section_header import SectionHeader
 from core import tokens
@@ -369,6 +370,7 @@ def SettingsScreen(banner: Control | None = None) -> Control:
     def _toggle_nsfw(val: bool):
         state.nsfw_enabled = val
         asyncio.create_task(_persist(STORAGE_NSFW, "true" if val else "false"))
+        _prune_email_scope()
         if controller.refresh_sites:
             asyncio.create_task(controller.refresh_sites())
 
@@ -427,19 +429,58 @@ def SettingsScreen(banner: Control | None = None) -> Control:
             _persist(STORAGE_EMAIL_RETRY, "true" if val else "false")
         )
 
+    def _prune_email_scope():
+        """Drop saved choices that the current loud/NSFW gates made inactive."""
+        from services import user_scanner_email
+
+        active_modules = {
+            name.lower(): name
+            for name in user_scanner_email.module_names(
+                bool(getattr(state, "nsfw_enabled", True)),
+                bool(getattr(state, "email_allow_loud", False)),
+            )
+        }
+        modules = [
+            active_modules[str(name).lower()]
+            for name in (getattr(state, "email_modules", None) or [])
+            if str(name).lower() in active_modules
+        ]
+        if modules != list(getattr(state, "email_modules", None) or []):
+            state.email_modules = modules
+            asyncio.create_task(_persist(STORAGE_EMAIL_MODULES, ",".join(modules)))
+
+        active_categories = {
+            name.lower(): name
+            for name in user_scanner_email.category_names(
+                bool(getattr(state, "nsfw_enabled", True)),
+                bool(getattr(state, "email_allow_loud", False)),
+            )
+        }
+        categories = [
+            active_categories[str(name).lower()]
+            for name in (getattr(state, "email_categories", None) or [])
+            if str(name).lower() in active_categories
+        ]
+        if categories != list(getattr(state, "email_categories", None) or []):
+            state.email_categories = categories
+            asyncio.create_task(
+                _persist(STORAGE_EMAIL_CATEGORIES, ",".join(categories))
+            )
+
     def _toggle_email_loud(val: bool):
         state.email_allow_loud = bool(val)
+        _prune_email_scope()
         asyncio.create_task(
             _persist(STORAGE_EMAIL_ALLOW_LOUD, "true" if val else "false")
         )
 
-    def _on_email_categories(val: str):
-        items = [item.strip() for item in (val or "").split(",") if item.strip()]
+    def _on_email_categories(val):
+        items = [str(item).strip() for item in (val or []) if str(item).strip()]
         state.email_categories = items
         asyncio.create_task(_persist(STORAGE_EMAIL_CATEGORIES, ",".join(items)))
 
-    def _on_email_modules(val: str):
-        items = [item.strip() for item in (val or "").split(",") if item.strip()]
+    def _on_email_modules(val):
+        items = [str(item).strip() for item in (val or []) if str(item).strip()]
         state.email_modules = items
         asyncio.create_task(_persist(STORAGE_EMAIL_MODULES, ",".join(items)))
 
@@ -1139,19 +1180,13 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                 color=ft.Colors.with_opacity(tokens.OPACITY_SUBTLE, ft.Colors.OUTLINE),
             ),
             ft.Container(
-                content=ft.TextField(
-                    text_input_action=ft.TextInputAction.DONE,
-                    value=",".join(getattr(state, "email_categories", None) or []),
-                    hint_text=", ".join(email_categories) or "all categories",
-                    label="Email Categories",
-                    helper="Comma-separated UserScanner categories; empty = all",
-                    prefix_icon=ft.Icons.CATEGORY_ROUNDED,
-                    text_size=tokens.FONT_SM,
-                    content_padding=tokens.SPACE_SM,
-                    bgcolor=ft.Colors.SURFACE,
-                    filled=True,
-                    on_submit=lambda e: _on_email_categories(e.control.value),
-                    on_blur=lambda e: _on_email_categories(e.control.value),
+                content=multi_select_field(
+                    title="Email Categories",
+                    options=email_categories,
+                    selected=list(getattr(state, "email_categories", None) or []),
+                    on_apply=_on_email_categories,
+                    helper="Tap to choose categories. Used when no exact modules are selected.",
+                    empty_label=f"All categories ({len(email_categories)})",
                 ),
                 padding=ft.Padding(
                     tokens.SPACE_LG, tokens.SPACE_MD, tokens.SPACE_LG, tokens.SPACE_MD
@@ -1162,19 +1197,14 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                 color=ft.Colors.with_opacity(tokens.OPACITY_SUBTLE, ft.Colors.OUTLINE),
             ),
             ft.Container(
-                content=ft.TextField(
-                    text_input_action=ft.TextInputAction.DONE,
-                    value=",".join(getattr(state, "email_modules", None) or []),
-                    hint_text=", ".join(email_modules[:8]) or "all modules",
-                    label="Only Email Modules",
-                    helper="Comma-separated validator names; empty = all active checks",
-                    prefix_icon=ft.Icons.EXTENSION_ROUNDED,
-                    text_size=tokens.FONT_SM,
-                    content_padding=tokens.SPACE_SM,
-                    bgcolor=ft.Colors.SURFACE,
-                    filled=True,
-                    on_submit=lambda e: _on_email_modules(e.control.value),
-                    on_blur=lambda e: _on_email_modules(e.control.value),
+                content=multi_select_field(
+                    title="Only Email Modules",
+                    options=email_modules,
+                    selected=list(getattr(state, "email_modules", None) or []),
+                    on_apply=_on_email_modules,
+                    helper="Tap to choose exact validators. Empty = every active validator.",
+                    searchable=True,
+                    empty_label=f"All active validators ({email_active_count})",
                 ),
                 padding=ft.Padding(
                     tokens.SPACE_LG, tokens.SPACE_MD, tokens.SPACE_LG, tokens.SPACE_MD
@@ -1187,8 +1217,9 @@ def SettingsScreen(banner: Control | None = None) -> Control:
             _setting_row(
                 ft.Icons.NOTIFICATIONS_ACTIVE_ROUNDED,
                 "Loud Checks",
-                f"Run the {email_loud_count} validators that may send recovery emails or notify the target. "
-                f"{email_active_count} checks are active now.",
+                f"Some sites send a recovery email or notification when checked. "
+                f"Off keeps the scan silent; on adds {email_loud_count} such checks "
+                f"({email_active_count} checks run now).",
                 ft.Switch(
                     value=bool(getattr(state, "email_allow_loud", False)),
                     on_change=lambda e: _toggle_email_loud(e.control.value),
@@ -1202,8 +1233,8 @@ def SettingsScreen(banner: Control | None = None) -> Control:
             _setting_row(
                 ft.Icons.RESTART_ALT_ROUNDED,
                 "Retry Blocked Checks",
-                "Re-run rate-limited and unavailable validators once at half "
-                "concurrency",
+                "If a platform rate-limits or times out, try that platform one "
+                "more time after the scan.",
                 ft.Switch(
                     value=getattr(state, "email_retry_failed", False),
                     on_change=lambda e: _toggle_email_retry(e.control.value),
@@ -1217,9 +1248,10 @@ def SettingsScreen(banner: Control | None = None) -> Control:
             _setting_row(
                 ft.Icons.ALT_ROUTE_ROUNDED,
                 "Review Pivots After Email",
-                "Show the handles and addresses the email results exposed when a scan finishes",
+                "When a scan finishes, show the usernames and addresses found "
+                "inside the registered profiles. Tap one to scan it.",
                 ft.Switch(
-                    value=bool(getattr(state, "email_cross_scan", False)),
+                    value=bool(getattr(state, "email_cross_scan", True)),
                     on_change=lambda e: _toggle_email_cross_scan(e.control.value),
                     active_color=ft.Colors.PRIMARY,
                 ),
@@ -1231,7 +1263,9 @@ def SettingsScreen(banner: Control | None = None) -> Control:
             _setting_row(
                 ft.Icons.LINK_ROUNDED,
                 "Pivot Links",
-                "Which profile links may appear as username targets",
+                "Profile links that can become username targets. Verified only "
+                "keeps links the platform itself confirmed; All also includes "
+                "links the profile owner typed.",
                 pill_dropdown(
                     "Links",
                     ft.Icons.LINK_ROUNDED,
@@ -1240,7 +1274,7 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                     _on_email_cross_links,
                     labels={
                         "all": "All links",
-                        "verified": "Verified links",
+                        "verified": "Verified only",
                         "none": "No links",
                     },
                 ),
@@ -1252,7 +1286,8 @@ def SettingsScreen(banner: Control | None = None) -> Control:
             _setting_row(
                 ft.Icons.ALTERNATE_EMAIL_ROUNDED,
                 "Pivot Emails",
-                "Which addresses may appear as email targets",
+                "Addresses published by profiles. Verified only uses the site's "
+                "own email field; All also includes addresses written in bios.",
                 pill_dropdown(
                     "Emails",
                     ft.Icons.ALTERNATE_EMAIL_ROUNDED,
@@ -1261,7 +1296,7 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                     _on_email_cross_emails,
                     labels={
                         "all": "All addresses",
-                        "verified": "Verified addresses",
+                        "verified": "Verified only",
                         "none": "No addresses",
                     },
                 ),

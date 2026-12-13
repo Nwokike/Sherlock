@@ -468,8 +468,15 @@ class TestEmailService:
         assert only == {"womanlog"}
         assert categories is None
 
+        # An exact module picker is authoritative over the broad category
+        # picker on a full scan too — the two can never intersect to zero.
         only, categories = _email_scope(None)
         assert only == {"github"}
+        assert categories is None
+
+        monkeypatch.setattr(state, "email_modules", [])
+        only, categories = _email_scope(None)
+        assert only is None
         assert categories == {"Social"}
 
     def test_instantiates(self):
@@ -540,6 +547,39 @@ class TestEmailService:
                     only_modules={"not-a-real-validator"},
                 )
             )
+
+    def test_category_scope_filters_full_scan_modules(self, monkeypatch):
+        from user_scanner.core.result import Result
+
+        from services import email_service as email_service
+        from services import user_scanner_email as us
+
+        service = email_service.EmailService()
+        modules = [
+            _module("github", "Github", "Dev"),
+            _module("facebook", "Facebook", "Social"),
+        ]
+        monkeypatch.setattr(
+            service, "_load_modules", lambda *_a, **_k: list(modules)
+        )
+        seen: list[str] = []
+
+        async def fake_call(item, email, *, proxy, timeout, fingerprint):
+            seen.append(item.slug)
+            return Result.available()
+
+        monkeypatch.setattr(us, "call_module", fake_call)
+        progress = asyncio.run(
+            service.search(
+                "a@b.co",
+                lambda _p: None,
+                categories={"social"},
+                timeout=5,
+                concurrency=2,
+            )
+        )
+        assert seen == ["facebook"]
+        assert progress.total_modules == 1
 
     def test_retry_reruns_blocked_validators_once(self, monkeypatch):
         from user_scanner.core.result import Result

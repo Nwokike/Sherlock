@@ -168,7 +168,7 @@ class AppState:
     email_allow_loud: bool = False
     email_categories: list | None = None
     email_modules: list | None = None
-    email_cross_scan: bool = False
+    email_cross_scan: bool = True
     email_cross_links: str = "all"
     email_cross_emails: str = "verified"
     email_pdf_media: bool = True

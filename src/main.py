@@ -169,9 +169,10 @@ def _result_key(result) -> str:
 def _email_scope(only_modules) -> tuple[set[str] | None, set[str] | None]:
     """Resolve the email discovery scope for one scan.
 
-    A focused re-check names an exact validator, so saved category/module
-    scopes must not veto it. A full scan intersects the saved module
-    allow-list with the saved category scope as configured.
+    An explicit validator list always wins over the broad category scope:
+    the focused re-check names one validator, and the Settings module picker
+    is an exact choice. Categories apply only when no modules are selected,
+    so the two controls can never silently intersect to zero checks.
     """
     explicit = {
         str(name).strip()
@@ -185,12 +186,14 @@ def _email_scope(only_modules) -> tuple[set[str] | None, set[str] | None]:
         for name in (getattr(state, "email_modules", None) or [])
         if str(name).strip()
     }
+    if modules:
+        return modules, None
     categories = {
         str(name).strip()
         for name in (getattr(state, "email_categories", None) or [])
         if str(name).strip()
     }
-    return modules or None, categories or None
+    return None, categories or None
 
 
 class AppController:
@@ -279,6 +282,7 @@ class AppController:
     def _kill_username_activity(self, reason: str) -> None:
         """Stop only the username engine, leaving a live email scan alone."""
         current = self._current_task()
+        was_live = state.username_searching or registry.current_id(MODE_USERNAME)
         self._enrich_queue = None
         if self._enrich_worker_task and not self._enrich_worker_task.done():
             self._enrich_worker_task.cancel()
@@ -295,11 +299,13 @@ class AppController:
             self._username_task.cancel()
         state.username_searching = False
         self._sync_search_flag()
-        logger.info("KILL %s → username scan stopped", reason)
+        if was_live:
+            logger.info("KILL %s → username scan stopped", reason)
 
     def _kill_email_activity(self, reason: str) -> None:
         """Stop only the email engine, leaving a live username scan alone."""
         current = self._current_task()
+        was_live = state.email_searching or registry.current_id(MODE_EMAIL)
         if not registry.cancel(MODE_EMAIL) and hasattr(self.email_service, "cancel"):
             self.email_service.cancel()
         if (
@@ -310,11 +316,13 @@ class AppController:
             self._email_task.cancel()
         state.email_searching = False
         self._sync_search_flag()
-        logger.info("KILL %s → email scan stopped", reason)
+        if was_live:
+            logger.info("KILL %s → email scan stopped", reason)
 
     def _kill_phone_activity(self, reason: str) -> None:
         """Stop only the phone engine, leaving the other scans alone."""
         current = self._current_task()
+        was_live = state.phone_searching or registry.current_id(MODE_PHONE)
         if not registry.cancel(MODE_PHONE) and hasattr(self.phone_service, "cancel"):
             self.phone_service.cancel()
         if (
@@ -325,7 +333,8 @@ class AppController:
             self._phone_task.cancel()
         state.phone_searching = False
         self._sync_search_flag()
-        logger.info("KILL %s → phone scan stopped", reason)
+        if was_live:
+            logger.info("KILL %s → phone scan stopped", reason)
 
     def _kill_all_activity(self, reason: str) -> None:
         """Instantly kill every running search activity.

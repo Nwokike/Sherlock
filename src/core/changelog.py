@@ -8,7 +8,7 @@ CHANGELOG: dict[str, str] = {
         "• Loud checks are a real switch: off by default, enable them in Settings or from the email search bar with live counts\n"
         "• Every email option exposed: categories, modules, timeout, concurrency, TLS profile, retries, NSFW scope, and PDF profile photos\n"
         "• Email PDF and XMind exports join CSV, JSON, TXT, Markdown, and HTML\n"
-        "• Pivot review: handles and addresses found in email profiles can be scanned as username or email targets in one tap\n"
+        "• Pivot review on by default: after an email scan, tap the usernames and addresses found in profiles to scan them\n"
         "• Hudson Rock breach intelligence for username and email results, with an explicit consent step before any query\n"
         "• Proxy pool rotates one proxy per email scan; the single proxy still covers Maigret and other HTTP paths\n"
         "• Export sheets, the graph dialog, and the History confirm no longer reappear after dismissal or navigation\n"

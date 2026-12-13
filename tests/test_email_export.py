@@ -246,3 +246,19 @@ def test_export_sheet_clears_portal_state_when_dismissed():
     controller.closed = False
     sheet.on_dismiss(None)
     assert controller.closed is True
+
+
+def test_results_actions_replace_ai_shortcut_with_hudson():
+    controller = _SheetController()
+    state.search_mode = MODE_EMAIL
+    state.search_progress = None
+    state.email_results[:] = ROWS
+    state.email_results_address = "user@example.com"
+    appbar = _build_appbar("results", 0, controller)
+    tooltips = [
+        action.tooltip
+        for action in appbar.actions
+        if isinstance(action, ft.IconButton)
+    ]
+    assert "Breach intelligence (Hudson Rock)" in tooltips
+    assert "AI Analysis" not in tooltips

@@ -212,10 +212,19 @@ def test_settings_screen_all_engine_parameters_and_segmented_enrichment():
     assert any("Retry Blocked Checks" in t for t in texts)
     assert any("Email Concurrency" in t for t in texts)
     assert any("Loud Checks" in t for t in texts)
+    assert any("Retry Blocked Checks" in t for t in texts)
     assert any("Review Pivots After Email" in t for t in texts)
     assert any("Pivot Links" in t for t in texts)
     assert any("Pivot Emails" in t for t in texts)
     assert any("Profile Photos in Email PDF" in t for t in texts)
+    # Categories/modules are tappable pickers, not comma-separated text.
+    fields = [n for n in nodes if isinstance(n, ft.TextField)]
+    assert any(
+        f.label == "Email Categories" and f.read_only is True for f in fields
+    )
+    assert any(
+        f.label == "Only Email Modules" and f.read_only is True for f in fields
+    )
 
     # Check Maigret scan parameters
     assert any("Recursive OSINT Search" in t for t in texts)

@@ -17,6 +17,7 @@ from flet import Control
 from components.app_header import AppHeader
 from components.banner_ad import build_banner_ad
 from components.brand_icon import app_icon_image
+from components.loud_consent import confirm_loud_checks
 from components.multi_select_field import multi_select_field
 from components.pill_dropdown import pill_dropdown
 from components.section_header import SectionHeader
@@ -93,6 +94,20 @@ from state.app_state import AppStateCtx
 from state.controller_ctx import ControllerMethodsCtx
 
 logger = logging.getLogger("SettingsScreen")
+
+
+def _canonical_selection(options: list[str], values) -> list[str]:
+    """Map saved values to the installed option spelling, case-insensitively.
+
+    Older builds stored lowercase categories/labels; the picker checkboxes
+    need the exact installed option, while scans already compare lowercased.
+    """
+    lookup = {option.lower(): option for option in options}
+    return [
+        lookup.get(str(value).strip().lower(), str(value).strip())
+        for value in (values or [])
+        if str(value).strip()
+    ]
 
 
 @lru_cache(maxsize=1)
@@ -467,12 +482,31 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                 _persist(STORAGE_EMAIL_CATEGORIES, ",".join(categories))
             )
 
-    def _toggle_email_loud(val: bool):
-        state.email_allow_loud = bool(val)
-        _prune_email_scope()
-        asyncio.create_task(
-            _persist(STORAGE_EMAIL_ALLOW_LOUD, "true" if val else "false")
-        )
+    def _toggle_email_loud(val: bool, control=None):
+        def _apply(enabled: bool):
+            state.email_allow_loud = enabled
+            _prune_email_scope()
+            asyncio.create_task(
+                _persist(
+                    STORAGE_EMAIL_ALLOW_LOUD, "true" if enabled else "false"
+                )
+            )
+
+        def _cancel():
+            if control is not None:
+                control.value = False
+                try:
+                    control.update()
+                except Exception:
+                    pass
+
+        if val and not state.email_allow_loud:
+            if page is None:
+                _cancel()
+                return
+            confirm_loud_checks(page, lambda: _apply(True), _cancel)
+            return
+        _apply(bool(val))
 
     def _on_email_categories(val):
         items = [str(item).strip() for item in (val or []) if str(item).strip()]
@@ -520,15 +554,15 @@ def SettingsScreen(banner: Control | None = None) -> Control:
         state.phone_region = (val or "").strip().upper()
         asyncio.create_task(_persist(STORAGE_PHONE_REGION, state.phone_region))
 
-    def _on_phone_categories_change(val: str):
-        items = [item.strip() for item in (val or "").split(",") if item.strip()]
+    def _on_phone_categories_change(val):
+        items = [str(item).strip() for item in (val or []) if str(item).strip()]
         state.phone_categories = items
         asyncio.create_task(
             _persist(STORAGE_PHONE_CATEGORIES, ",".join(items))
         )
 
-    def _on_phone_modules_change(val: str):
-        items = [item.strip() for item in (val or "").split(",") if item.strip()]
+    def _on_phone_modules_change(val):
+        items = [str(item).strip() for item in (val or []) if str(item).strip()]
         state.phone_modules = items
         asyncio.create_task(_persist(STORAGE_PHONE_MODULES, ",".join(items)))
 
@@ -1183,7 +1217,10 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                 content=multi_select_field(
                     title="Email Categories",
                     options=email_categories,
-                    selected=list(getattr(state, "email_categories", None) or []),
+                    selected=_canonical_selection(
+                        email_categories,
+                        getattr(state, "email_categories", None),
+                    ),
                     on_apply=_on_email_categories,
                     helper="Tap to choose categories. Used when no exact modules are selected.",
                     empty_label=f"All categories ({len(email_categories)})",
@@ -1200,7 +1237,10 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                 content=multi_select_field(
                     title="Only Email Modules",
                     options=email_modules,
-                    selected=list(getattr(state, "email_modules", None) or []),
+                    selected=_canonical_selection(
+                        email_modules,
+                        getattr(state, "email_modules", None),
+                    ),
                     on_apply=_on_email_modules,
                     helper="Tap to choose exact validators. Empty = every active validator.",
                     searchable=True,
@@ -1222,7 +1262,9 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                 f"({email_active_count} checks run now).",
                 ft.Switch(
                     value=bool(getattr(state, "email_allow_loud", False)),
-                    on_change=lambda e: _toggle_email_loud(e.control.value),
+                    on_change=lambda e: _toggle_email_loud(
+                        e.control.value, e.control
+                    ),
                     active_color=ft.Colors.ERROR,
                 ),
             ),
@@ -1370,21 +1412,16 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                 color=ft.Colors.with_opacity(tokens.OPACITY_SUBTLE, ft.Colors.OUTLINE),
             ),
             ft.Container(
-                content=ft.TextField(
-                    text_input_action=ft.TextInputAction.DONE,
-                    value=",".join(getattr(state, "phone_categories", None) or []),
-                    hint_text=", ".join(phone_category_names) or "all categories",
-                    label="Scan Categories",
-                    helper=(
-                        "Comma-separated phonsint categories; empty = all"
+                content=multi_select_field(
+                    title="Phone Categories",
+                    options=phone_category_names,
+                    selected=_canonical_selection(
+                        phone_category_names,
+                        getattr(state, "phone_categories", None),
                     ),
-                    prefix_icon=ft.Icons.CATEGORY_ROUNDED,
-                    text_size=tokens.FONT_SM,
-                    content_padding=tokens.SPACE_SM,
-                    bgcolor=ft.Colors.SURFACE,
-                    filled=True,
-                    on_submit=lambda e: _on_phone_categories_change(e.control.value),
-                    on_blur=lambda e: _on_phone_categories_change(e.control.value),
+                    on_apply=_on_phone_categories_change,
+                    helper="Tap to choose phonsint categories. Empty = every category.",
+                    empty_label=f"All categories ({len(phone_category_names)})",
                 ),
                 padding=ft.Padding(
                     tokens.SPACE_LG, tokens.SPACE_MD, tokens.SPACE_LG, tokens.SPACE_MD
@@ -1395,21 +1432,17 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                 color=ft.Colors.with_opacity(tokens.OPACITY_SUBTLE, ft.Colors.OUTLINE),
             ),
             ft.Container(
-                content=ft.TextField(
-                    text_input_action=ft.TextInputAction.DONE,
-                    value=",".join(getattr(state, "phone_modules", None) or []),
-                    hint_text=", ".join(phone_module_names) or "all modules",
-                    label="Only Modules",
-                    helper=(
-                        "Comma-separated validator names; empty = every installed check"
+                content=multi_select_field(
+                    title="Only Phone Modules",
+                    options=phone_module_names,
+                    selected=_canonical_selection(
+                        phone_module_names,
+                        getattr(state, "phone_modules", None),
                     ),
-                    prefix_icon=ft.Icons.EXTENSION_ROUNDED,
-                    text_size=tokens.FONT_SM,
-                    content_padding=tokens.SPACE_SM,
-                    bgcolor=ft.Colors.SURFACE,
-                    filled=True,
-                    on_submit=lambda e: _on_phone_modules_change(e.control.value),
-                    on_blur=lambda e: _on_phone_modules_change(e.control.value),
+                    on_apply=_on_phone_modules_change,
+                    helper="Tap to choose exact validators. Empty = every installed check.",
+                    searchable=True,
+                    empty_label=f"All validators ({phone_module_count})",
                 ),
                 padding=ft.Padding(
                     tokens.SPACE_LG, tokens.SPACE_MD, tokens.SPACE_LG, tokens.SPACE_MD
@@ -1720,7 +1753,7 @@ def SettingsScreen(banner: Control | None = None) -> Control:
         _setting_row(
             ft.Icons.APPS_ROUNDED,
             "More apps from Kiri",
-            "Sherlock, Colab, Shell, KTV Player, Proot Distro and more",
+            "Colab, KTV Player, Proot Distro and more",
             _external_icon(),
             on_tap=lambda e: _open_external(apps_url),
         ),

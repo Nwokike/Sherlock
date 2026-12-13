@@ -35,6 +35,7 @@ from core.constants import (
     STORAGE_EMAIL_ALLOW_LOUD,
     STORAGE_EMAIL_CONCURRENCY,
     STORAGE_EMAIL_FINGERPRINT,
+    STORAGE_EMAIL_MODULES,
     STORAGE_EMAIL_TIMEOUT,
     STORAGE_EXCLUSIONS,
     STORAGE_HISTORY,
@@ -643,22 +644,55 @@ def HomeScreen(banner: Control | None = None) -> Control:
 
         asyncio.create_task(_save())
 
-    def _toggle_email_loud(e):
-        new_val = not bool(getattr(state, "email_allow_loud", False))
+    def _set_email_loud(new_val: bool):
         state.email_allow_loud = new_val
         state.progress_version += 1
+        pruned_modules = None
+        if not new_val:
+            # Turning loud off must not leave loud-only validators in the
+            # module scope: the next scan would find zero usable modules.
+            # Prune synchronously so a scan started immediately is safe.
+            from services import user_scanner_email
+
+            active = {
+                name.lower()
+                for name in user_scanner_email.module_names(
+                    bool(getattr(state, "nsfw_enabled", True)), False
+                )
+            }
+            current = list(getattr(state, "email_modules", None) or [])
+            kept = [name for name in current if str(name).lower() in active]
+            if kept != current:
+                state.email_modules = kept
+                pruned_modules = kept
 
         async def _save():
             try:
                 from services.storage_service import get_storage
 
-                await get_storage(_get_page()).set(
+                storage = get_storage(_get_page())
+                await storage.set(
                     STORAGE_EMAIL_ALLOW_LOUD, "true" if new_val else "false"
                 )
+                if pruned_modules is not None:
+                    await storage.set(
+                        STORAGE_EMAIL_MODULES, ",".join(pruned_modules)
+                    )
             except Exception:
                 pass
 
         asyncio.create_task(_save())
+
+    def _toggle_email_loud(e):
+        if getattr(state, "email_allow_loud", False):
+            _set_email_loud(False)
+            return
+        page = _get_page()
+        if page is None:
+            return
+        from components.loud_consent import confirm_loud_checks
+
+        confirm_loud_checks(page, lambda: _set_email_loud(True))
 
     def _cycle_email_fingerprint(e):
         keys = [key for key, _label in EMAIL_FINGERPRINTS]

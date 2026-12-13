@@ -33,6 +33,11 @@ def _noop_sync() -> None:
     """No-op sync default."""
 
 
+def _noop_false() -> bool:
+    """No-op False default (Back consumed nothing)."""
+    return False
+
+
 def _noop_dialog(_dialog) -> None:
     """No-op open_sheet(dialog) default (use_dialog portal)."""
 
@@ -98,7 +103,9 @@ class ControllerMethods:
     fetch_ai_models: Callable[[], Awaitable[list[str]]] = _noop_models
     show_interstitial: Callable[[], Awaitable[bool]] = _noop_bool
     # System/back-button handler injected by AppShell (owns view+tab state).
-    handle_system_back: Callable[[], None] = _noop_sync
+    # Returns True when it consumed Back for in-app navigation, False at the
+    # root so the OS can finish the activity.
+    handle_system_back: Callable[[], bool] = _noop_false
 
 
 ControllerMethodsCtx = ft.create_context(ControllerMethods())

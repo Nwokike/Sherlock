@@ -30,6 +30,29 @@ def _should_show_onboarding(state) -> bool:
     return state.is_first_launch or not state.has_accepted_terms
 
 
+def _back_action(
+    active_view: str,
+    active_tab: int,
+    *,
+    onboarding: bool,
+    dialog_open: bool,
+) -> str:
+    """Resolve Android Back: dialog | back | home | exit.
+
+    Pure so the single-view navigation contract is testable without a page.
+    ``exit`` is the only outcome that lets the OS pop the root route.
+    """
+    if dialog_open:
+        return "dialog"
+    if onboarding:
+        return "exit"
+    if active_view != "dashboard":
+        return "back"
+    if active_tab != 0:
+        return "home"
+    return "exit"
+
+
 def _email_export_bytes(format_type: str, app_state) -> bytes | None:
     """CSV/JSON/TXT/MD/HTML/PDF/XMind export for email-mode result rows.
 
@@ -144,6 +167,27 @@ def _email_export_bytes(format_type: str, app_state) -> bytes | None:
         for r in rows
     ]
     return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def _email_export_guard(app_state) -> str:
+    """Explain why an email export cannot start, if it cannot.
+
+    A live email scan keeps its rows in the progress object, not
+    `email_results`; exporting then used to fall through to a misleading
+    "format not available" error. Name the real state instead.
+    """
+    from core.constants import MODE_EMAIL
+
+    if app_state.search_mode != MODE_EMAIL:
+        return ""
+    if getattr(app_state, "email_searching", False):
+        return (
+            "Email scan is still running — wait for it to finish before "
+            "exporting."
+        )
+    if list(app_state.email_results or []):
+        return ""
+    return "No email results to export yet."
 
 
 def _phone_export_bytes(format_type: str, app_state) -> bytes | None:
@@ -690,6 +734,16 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                 from core.state import state as app_state
                 from core.theme import AppColors
 
+                guard = _email_export_guard(app_state)
+                if guard:
+                    from core.notify import show_snack
+
+                    controller.close_dialog()
+                    show_snack(
+                        page, guard, bgcolor=AppColors.WARNING, duration=6000
+                    )
+                    return
+
                 controller.close_dialog()
                 progress = app_state.search_progress
                 from core.constants import MODE_EMAIL as _MODE_EMAIL
@@ -843,10 +897,13 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                     elif is_email:
                         report_bytes = _email_export_bytes(format_type, app_state)
                         if report_bytes is None:
+                            label = {
+                                "pdf": "PDF",
+                                "xmind": "XMind",
+                            }.get(format_type, format_type.upper())
                             raise ValueError(
-                                "That export format is not available for email "
-                                "results — use PDF, XMind, CSV, JSON, TXT, "
-                                "Markdown, or HTML"
+                                f"{label} export is not available for this "
+                                "email result."
                             )
                     elif format_type == "pdf":
                         from services.report_service import generate_pdf_dossier
@@ -1432,6 +1489,23 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
             from core.constants import MODE_PHONE as _MODE_PHONE
             from core.state import state as app_state
 
+            guard = _email_export_guard(app_state)
+            if guard:
+                try:
+                    from flet import context
+
+                    from core.notify import show_snack
+
+                    show_snack(
+                        context.page,
+                        guard,
+                        bgcolor=AppColors.WARNING,
+                        duration=6000,
+                    )
+                except Exception:
+                    pass
+                return
+
             email_rows = (
                 list(app_state.email_results or [])
                 if app_state.search_mode == _MODE_EMAIL
@@ -1854,17 +1928,27 @@ def AppShell() -> Control:
 
     controller.show_email_pivots = _show_email_pivots
 
-    def _system_back():
-        # Owner: system/back button must never kill the single-view app.
-        # Map it onto in-app navigation: results/sites → dashboard,
-        # settings/history tabs → home tab, home root → swallowed.
-        if _should_show_onboarding(state):
-            return
+    def _system_back() -> bool:
+        # Flet 1.1.4 delivers Android Back through the root View's
+        # on_confirm_pop. Consume it for in-app navigation; return False only
+        # at the dashboard root so the OS can finish the activity.
+        action = _back_action(
+            active_view,
+            active_tab,
+            onboarding=_should_show_onboarding(state),
+            dialog_open=active_dialog is not None,
+        )
+        if action == "dialog":
+            set_active_dialog(None)
+            return True
+        if action == "exit":
+            return False
         set_active_dialog(None)
-        if active_view != "dashboard":
+        if action == "back":
             controller.back()
-        elif active_tab != 0:
+        else:
             set_active_tab(0)
+        return True
 
     controller.handle_system_back = _system_back
     controller.show_history = lambda: (

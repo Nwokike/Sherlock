@@ -204,6 +204,8 @@ def test_settings_screen_all_engine_parameters_and_segmented_enrichment():
     assert any("onyeka@kiri.ng" in t for t in texts)
     assert any("Rate 5 stars" in t for t in texts)
     assert any("More apps from Kiri" in t for t in texts)
+    assert any("Colab, KTV Player, Proot Distro and more" in t for t in texts)
+    assert not any("Colab, Shell" in t for t in texts)
 
     # Check Email parameters — every control maps to a UserScanner option.
     assert not any("Detection Method Filter" in t for t in texts)
@@ -451,8 +453,8 @@ def test_phone_settings_expose_region_scope_timeout_and_concurrency():
         for node in nodes
         if isinstance(node, ft.TextField) and node.label
     ]
-    assert "Scan Categories" in field_labels
-    assert "Only Modules" in field_labels
+    assert "Phone Categories" in field_labels
+    assert "Only Phone Modules" in field_labels
 
 
 def test_phone_quick_chips_have_no_scope_or_loud_controls():

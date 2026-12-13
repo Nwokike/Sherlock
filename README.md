@@ -105,7 +105,7 @@
 ## Features
 
 - **Gold-Branded Design System** — Solarized Light (Pure White) and Monokai themes aligned to the bronze-gold detective logo. `ScrollbarTheme` / `ChipTheme` / `TabBarTheme` / `CardTheme` / `PageTransitionsTheme` unified in `AppTheme`.
-- **Three-Mode OSINT (Phone Beta)** — Username (Maigret, live 11,000+ networks), Email (UserScanner), and Phone (phonenumbers + every installed phonsint validator) with a material `SegmentedButton` pill and type-ahead `SearchBar`. Phone mode exposes region, category, module, timeout, and concurrency options; email mode exposes categories, modules, loud checks, timeout, concurrency, TLS, retries, and pivot review.
+- **Three-Mode OSINT (Phone Beta)** — Username (Maigret, live 11,000+ networks), Email (UserScanner), and Phone (phonenumbers + every installed phonsint validator) with a material `SegmentedButton` pill and type-ahead `SearchBar`. Phone and email scopes use the same tappable multi-select pickers; Android Back navigates within the app instead of closing it.
 - **Profile Enrichment** — `socid-extractor` post-scan enrichment: avatar guard (`https` only), bio, followers, location, company, verified badge, personal link — Basic/Full modes via `mutate_url` API schemes.
 - **Live Text-Search Filters** — Instantly filter thousands of results as the scanner runs. `ListView(build_controls_on_demand=True)` virtualization + `SelectionArea` long-press. Results sort A–Z by platform.
 - **Tap-to-Open + Share + Haptic** — Tap result → browser; copy/share via `Clipboard` + `Share`; `HapticFeedback` on search/copy/share.
@@ -114,6 +114,7 @@
 - **Breach Intelligence** — Consent-gated Hudson Rock checks for username and email results; the target is only sent after you press Query.
 - **Recursive Results Stay Whole** — Discovered IDs are scanned without replacing the primary result set; each secondary find carries a `via <id>` tag.
 - **Concurrent Username + Email** — The two engines are independent, so a username scan and an email scan can run together; a second scan of the same type is blocked instead of silently cancelling the live one.
+- **Native Android Back** — Flet 1.1.4 `View.can_pop`/`on_confirm_pop`: Back closes an open dialog first, then leaves Results/Sites, then returns Settings/History to the Home tab. It exits only at the Home root instead of closing from every screen.
 - **Full-Database Background Scans (11,000+ live sites)** — A full sweep can take several minutes, so `flet-notifications` keeps it running in the background with a `dataSync` foreground service, live progress, and Cancel. Completion/failure alerts open the same Results; the screen wake lock releases when the app leaves the screen, while a partial CPU wake lock keeps the scan running. A recreated activity reattaches to the live job and the same Results surface.
 - **AI Analysis Preview** — The export opens a live dialog: spinner while the router works, then a scrollable Markdown report with Save and Copy. AI runs as a process-global job, so the report reopens after an activity recreation.
 - **Chunked Result Lists** — Results and the network picker render 150 rows first and load more on scroll, so a 10k Not Found list never freezes the screen.

@@ -581,31 +581,23 @@ class AppController:
         )
         self._controller_methods = methods
 
-        def _on_system_back(_e=None):
-            # Owner: Android/system back must never tear down the
-            # single-view shell — it maps to in-app navigation instead.
+        # Flet 1.1.4 system Back: the root View blocks its own pop and asks
+        # on_confirm_pop what Back means. In-app navigation consumes it
+        # (confirm_pop(False)); only the dashboard root allows the pop so
+        # Android can finish the activity.
+        async def _confirm_shell_pop(event):
+            should_pop = False
             try:
-                views_left = len(self.page.views)
+                should_pop = not bool(methods.handle_system_back())
             except Exception:
-                views_left = -1
-            logger.info(
-                "System back pressed (root views=%d) → in-app navigation",
-                views_left,
-            )
-            methods.handle_system_back()
-            try:
-                if not self.page.views:
-                    # flet removed the only view anyway — unexpected for
-                    # this shell; log loudly so device behavior is
-                    # diagnosable from the terminal.
-                    logger.error(
-                        "System back removed the ROOT view — single-view "
-                        "shell violated (flet behavior change?)"
-                    )
-            except Exception:
-                pass
+                logger.debug("system-back handling failed", exc_info=True)
+            finally:
+                try:
+                    await event.control.confirm_pop(should_pop)
+                except Exception:
+                    logger.debug("system-back confirm failed", exc_info=True)
 
-        self.page.on_view_pop = _on_system_back
+        self.page.on_view_pop = None
 
         state.viewport_width = int(getattr(self.page, "width", 0) or 0)
 
@@ -618,6 +610,13 @@ class AppController:
 
         self.page.on_resize = _on_resize
         self.page.render(lambda: ControllerMethodsCtx(methods, lambda: AppShell()))
+        try:
+            shell_view = self.page.views[0]
+            shell_view.can_pop = False
+            shell_view.on_confirm_pop = _confirm_shell_pop
+            self.page.update()
+        except Exception:
+            logger.debug("system-back confirm install failed", exc_info=True)
         logger.info("AppShell mounted successfully")
         if self._interrupted_job:
             mode, target = self._interrupted_job
@@ -777,6 +776,37 @@ class AppController:
             state.email_modules = self._split_tags(
                 await self.storage.get(STORAGE_EMAIL_MODULES)
             )
+            # A saved scope can outlive the Loud/NSFW gate that created it
+            # (e.g. loud was disabled in an older build). Keep only choices
+            # that can actually run now, so the first scan cannot select 0.
+            from services import user_scanner_email as _us_email
+
+            active_modules = {
+                name.lower()
+                for name in _us_email.module_names(
+                    bool(state.nsfw_enabled),
+                    bool(state.email_allow_loud),
+                )
+            }
+            if active_modules:
+                state.email_modules = [
+                    name
+                    for name in state.email_modules
+                    if str(name).lower() in active_modules
+                ]
+            active_categories = {
+                name.lower()
+                for name in _us_email.category_names(
+                    bool(state.nsfw_enabled),
+                    bool(state.email_allow_loud),
+                )
+            }
+            if active_categories:
+                state.email_categories = [
+                    name
+                    for name in state.email_categories
+                    if str(name).lower() in active_categories
+                ]
             cross_raw = await self.storage.get(STORAGE_EMAIL_CROSS_SCAN)
             if cross_raw is not None:
                 state.email_cross_scan = cross_raw == "true"
@@ -819,6 +849,31 @@ class AppController:
             state.phone_modules = self._split_tags(
                 await self.storage.get(STORAGE_PHONE_MODULES)
             )
+            # Same stale-scope guard as email: a saved category/module that
+            # this phonsint build no longer ships would otherwise select 0.
+            phone = getattr(self, "phone_service", None)
+            if phone is not None:
+                try:
+                    phone_categories = {
+                        name.lower(): name for name in phone.categories()
+                    }
+                    if phone_categories:
+                        state.phone_categories = [
+                            phone_categories[str(name).lower()]
+                            for name in state.phone_categories
+                            if str(name).lower() in phone_categories
+                        ]
+                    phone_modules = {
+                        name.lower(): name for name in phone.module_names()
+                    }
+                    if phone_modules:
+                        state.phone_modules = [
+                            phone_modules[str(name).lower()]
+                            for name in state.phone_modules
+                            if str(name).lower() in phone_modules
+                        ]
+                except Exception as exc:
+                    logger.debug("Phone scope prune skipped: %s", exc)
 
             scan_depth_raw = await self.storage.get(STORAGE_SCAN_DEPTH)
             from core.constants import SCAN_DEPTH_VALUES

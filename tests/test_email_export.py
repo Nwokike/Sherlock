@@ -248,6 +248,35 @@ def test_export_sheet_clears_portal_state_when_dismissed():
     assert controller.closed is True
 
 
+def test_email_export_guard_names_a_live_scan():
+    from app_shell import _email_export_guard
+
+    live = SimpleNamespace(
+        search_mode=MODE_EMAIL, email_results=[], email_searching=True
+    )
+    assert "still running" in _email_export_guard(live)
+
+    finished_empty = SimpleNamespace(
+        search_mode=MODE_EMAIL, email_results=[], email_searching=False
+    )
+    assert "No email results" in _email_export_guard(finished_empty)
+
+    ready = SimpleNamespace(
+        search_mode=MODE_EMAIL, email_results=ROWS, email_searching=True
+    )
+    assert "still running" in _email_export_guard(ready)
+
+    ready_done = SimpleNamespace(
+        search_mode=MODE_EMAIL, email_results=ROWS, email_searching=False
+    )
+    assert _email_export_guard(ready_done) == ""
+
+    username = SimpleNamespace(
+        search_mode=MODE_USERNAME, email_results=[], email_searching=False
+    )
+    assert _email_export_guard(username) == ""
+
+
 def test_results_actions_replace_ai_shortcut_with_hudson():
     controller = _SheetController()
     state.search_mode = MODE_EMAIL

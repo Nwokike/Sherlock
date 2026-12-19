@@ -325,6 +325,7 @@ def _set_results_state(found):
     state.recursive_search = True
     state.recursive_targets = 0
     state.recursive_new_ids = ()
+    state.recursive_candidates = []
     state.sort_results_az = True
 
 
@@ -366,12 +367,19 @@ def test_results_report_recursive_outcome():
         [SiteResult("Alpha", "https://a", "https://a/alice", "Claimed", "200")]
     )
     texts = _extract_texts(_mount_screen(lambda: ResultsScreen()))
-    assert any("Recursive: no secondary IDs found" in text for text in texts)
+    assert any("Recursive: no new IDs found in this scan" in text for text in texts)
 
     state.recursive_targets = 2
     state.recursive_new_ids = ("bob", "carol")
-    texts = _extract_texts(_mount_screen(lambda: ResultsScreen()))
-    assert any("2 secondary target(s)" in text for text in texts)
+    state.recursive_candidates = [
+        {"value": "bob", "id_type": "username"},
+        {"value": "carol", "id_type": "username"},
+    ]
+    nodes = _mount_screen(lambda: ResultsScreen())
+    texts = _extract_texts(nodes)
+    assert any("2 discovered ID(s) ready to review" in text for text in texts)
+    assert any(getattr(node, "content", None) == "Review" for node in nodes)
+    state.recursive_candidates = []
 
 
 def test_zero_platform_counts_read_naturally():

@@ -57,6 +57,13 @@ def _restore_engine_state():
     state.auto_disable_unhealthy = True
     state.sort_results_az = True
     state.unhealthy_sites = None
+    state.recursive_targets = 0
+    state.recursive_new_ids = ()
+    state.recursive_candidates = []
+    state.recursive_current = ""
+    state.recursive_found = 0
+    state.recursive_errors = 0
+    state.selected_sites = []
 
 
 def _run_worker(monkeypatch, **overrides):
@@ -155,6 +162,41 @@ def test_search_maps_state_to_worker_and_engine(monkeypatch):
     assert captured["i2p_proxy"] == "http://i"
     assert captured["check_domains"] is True
     assert captured["cloudflare_bypass"]["modules"][0]["url"] == "http://flare:8191/v1"
+
+
+def test_search_with_non_username_id_type_uses_ranked_scope(monkeypatch):
+    captured: dict = {}
+
+    class FakeDB:
+        def ranked_sites_dict(self, **kwargs):
+            captured["rank_args"] = kwargs
+            return {"Mail": _site("Mail")}
+
+    def fake_worker(**kwargs):
+        captured["worker"] = kwargs
+        return SearchProgress(username="user@example.com", total_sites=1)
+
+    monkeypatch.setattr(ss, "_run_maigret_worker_thread", fake_worker)
+    state.selected_sites = ["X"]
+    state.exclude_tags = []
+    state.ignore_exclusions = False
+    state.nsfw_enabled = True
+    svc = SherlockService()
+    svc._sites_dict = {"X": _site()}
+    svc._db = FakeDB()
+    asyncio.run(
+        svc.search(
+            "user@example.com",
+            on_progress=lambda _p: None,
+            id_type="email",
+        )
+    )
+    assert captured["rank_args"]["id_type"] == "email"
+    assert captured["rank_args"]["disabled"] is False
+    assert captured["worker"]["id_type"] == "email"
+    assert captured["worker"]["targets"] == ["user@example.com"]
+    # Username selected-site filter must not narrow a non-username scan.
+    assert set(captured["worker"]["sites_to_scan"]) == {"Mail"}
 
 
 def test_permute_expands_multiple_usernames(monkeypatch):
@@ -338,16 +380,89 @@ def test_auto_disable_off_keeps_existing_exclusions():
     state.auto_disable_unhealthy = True
 
 
-def test_recursive_second_pass_runs_and_reports(monkeypatch):
+def test_worker_reconciles_unreported_maigret_timeout_results(monkeypatch):
+    def _claimed(site: str):
+        return SimpleNamespace(
+            username="alice",
+            site_name=site,
+            site_url_user=f"https://{site.lower()}.example/alice",
+            status=SimpleNamespace(name="CLAIMED"),
+            query_time=0.1,
+            context=None,
+            ids_data=None,
+            tags=[],
+            error=None,
+            keywords=[],
+            keyword_match_status=None,
+        )
+
+    def _timeout(site: str):
+        return SimpleNamespace(
+            username="alice",
+            site_name=site,
+            site_url_user="",
+            status=SimpleNamespace(name="UNKNOWN"),
+            query_time=None,
+            context=None,
+            ids_data=None,
+            tags=[],
+            error=SimpleNamespace(type="Request failed", desc="Request failed"),
+            keywords=[],
+            keyword_match_status=None,
+        )
+
+    async def fake_maigret(**kwargs):
+        claimed = _claimed("X")
+        kwargs["query_notify"].update(claimed)
+        # Maigret's executor returns timeout defaults straight into
+        # output_container without calling query_notify.update().
+        kwargs["output_container"]["X"] = {"status": claimed}
+        kwargs["output_container"]["Y"] = {"status": _timeout("Y")}
+        return {}
+
+    async def fake_prewarm(_sites):
+        return 0
+
+    monkeypatch.setattr(ss, "maigret_search", fake_maigret)
+    monkeypatch.setattr(cache_service, "prewarm_dns", fake_prewarm)
+    result = _run_maigret_worker_thread(
+        targets=["alice"],
+        sites_to_scan={"X": _site("X"), "Y": _site("Y")},
+        proxy=None,
+        timeout=5,
+        max_conns=2,
+        dns_res="threaded",
+        extract_info=True,
+        retry_count=0,
+        cancel_event=threading.Event(),
+        on_progress_cb=lambda _p: None,
+        db=SimpleNamespace(),
+        recursive=False,
+        deep_enrich=False,
+        keywords=None,
+        cookies_path=None,
+        i2p_proxy=None,
+        check_domains=False,
+        cloudflare_bypass=None,
+        ignore_ids=(),
+        after_primary=None,
+    )
+    assert result.checked_sites == 2
+    assert result.total_sites == 2
+    assert [row.site_name for row in result.found] == ["X"]
+    assert [row.site_name for row in result.errors] == ["Y"]
+    assert result.errors[0].error_type == "Request failed"
+
+
+def test_recursive_discoveries_are_reviewed_not_auto_scanned(monkeypatch):
     calls: list[dict] = []
 
     async def fake_maigret(**kwargs):
         calls.append(kwargs)
-        if len(calls) == 1:
-            kwargs["output_container"]["X"] = {
-                "ids_usernames": {"bob": "username"},
-                "ids_links": [],
-            }
+        kwargs["output_container"]["X"] = {
+            "ids_usernames": {"bob": "username"},
+            "ids_links": [],
+        }
         return {}
 
     async def fake_prewarm(_sites):
@@ -356,7 +471,7 @@ def test_recursive_second_pass_runs_and_reports(monkeypatch):
     monkeypatch.setattr(ss, "maigret_search", fake_maigret)
     monkeypatch.setattr(cache_service, "prewarm_dns", fake_prewarm)
     db = SimpleNamespace(extract_ids_from_url=lambda _url: {})
-    _run_maigret_worker_thread(
+    result = _run_maigret_worker_thread(
         targets=["alice"],
         sites_to_scan={"X": _site()},
         proxy=None,
@@ -378,13 +493,17 @@ def test_recursive_second_pass_runs_and_reports(monkeypatch):
         ignore_ids=(),
         after_primary=None,
     )
-    assert [call["username"] for call in calls] == ["alice", "bob"]
-    assert calls[1]["id_type"] == "username"
+    # Primary scan only: discovered IDs are stored for the review sheet and
+    # never scanned automatically.
+    assert [call["username"] for call in calls] == ["alice"]
+    assert result.username == "alice"
     assert state.recursive_targets == 1
     assert state.recursive_new_ids == ("bob",)
+    assert state.recursive_candidates == [{"value": "bob", "id_type": "username"}]
+    assert state.recursive_found == 0
 
 
-def test_recursive_discoveries_merge_without_losing_primary(monkeypatch):
+def test_recursive_discoveries_do_not_merge_duplicate_rows(monkeypatch):
     calls: list[str] = []
     progress_ticks: list = []
 
@@ -409,8 +528,7 @@ def test_recursive_discoveries_merge_without_losing_primary(monkeypatch):
             "ids_usernames": {"bob": "username"},
             "ids_links": [],
         }
-        site = "X" if kwargs["username"] == "alice" else "Y"
-        kwargs["query_notify"].update(_result(site, kwargs["username"]))
+        kwargs["query_notify"].update(_result("X", kwargs["username"]))
         return {}
 
     async def fake_prewarm(_sites):
@@ -442,15 +560,14 @@ def test_recursive_discoveries_merge_without_losing_primary(monkeypatch):
         after_primary=None,
     )
 
-    assert calls == ["alice", "bob"]
-    # The visible result set stays the primary target and contains both
-    # the primary profile and the recursive discovery.
+    assert calls == ["alice"]
     assert result.username == "alice"
-    assert [row.site_name for row in result.found] == ["X", "Y"]
-    assert [row.target for row in result.found] == ["alice", "bob"]
-    assert state.recursive_found == 1
-    # The UI never switches to a secondary progress object.
-    assert all(tick.username == "alice" for tick in progress_ticks if tick.total_sites == 1)
+    assert [row.site_name for row in result.found] == ["X"]
+    assert [row.target for row in result.found] == ["alice"]
+    assert state.recursive_found == 0
+    assert all(
+        tick.username == "alice" for tick in progress_ticks if tick.total_sites == 1
+    )
 
 
 def test_multi_target_results_are_aggregated(monkeypatch):

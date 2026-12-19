@@ -1031,7 +1031,7 @@ def SettingsScreen(banner: Control | None = None) -> Control:
         _setting_row(
             ft.Icons.SAVED_SEARCH_ROUNDED,
             "Recursive OSINT Search",
-            "Extract discovered usernames & IDs to automatically expand search",
+            "Discover usernames & IDs in profiles, then review them after the scan",
             ft.Switch(
                 value=getattr(state, "recursive_search", False),
                 on_change=lambda e: _toggle_recursive_search(e.control.value),

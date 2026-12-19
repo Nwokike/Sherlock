@@ -73,7 +73,7 @@ class ControllerMethods:
 
     # AppController-populated (heavy, async or cache)
     refresh_sites: Callable[[], Awaitable[None]] = _noop_async
-    start_search: Callable[[str], Awaitable[None]] = _noop_search
+    start_search: Callable[..., Awaitable[None]] = _noop_search
     cancel_search: Callable[[], None] = _noop_sync
     start_email_search: Callable[[str], Awaitable[None]] = _noop_search
     cancel_email_search: Callable[[], None] = _noop_sync
@@ -97,6 +97,8 @@ class ControllerMethods:
     close_dialog: Callable[[], None] = _noop_sync
     # Email results → Pivot Review sheet (AppShell-owned portal dialog).
     show_email_pivots: Callable[[], None] = _noop_sync
+    # Username results → discovered-ID review sheet.
+    show_recursive_pivots: Callable[[], None] = _noop_sync
     run_db_health: Callable[[int | None], Awaitable[dict]] = _noop_health
     update_database: Callable[[], Awaitable[dict]] = _noop_health
     database_stats: Callable[[], Awaitable[str]] = _noop_text

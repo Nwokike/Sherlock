@@ -40,7 +40,7 @@
 
 | Capability | Description |
 | :--- | :--- |
-| **11,000+ Username Networks (live)** | Username OSINT via the Maigret engine — GitHub, Instagram, Discord, Telegram, SoundCloud, and thousands more across international, regional, and specialized networks. The app shows the exact live database count, which grows when you update the database. Recursive search expands from discovered IDs. |
+| **11,000+ Username Networks (live)** | Username OSINT via the Maigret engine — GitHub, Instagram, Discord, Telegram, SoundCloud, and thousands more across international, regional, and specialized networks. The app shows the exact live database count, which grows when you update the database. Recursive search collects discovered IDs into a review sheet so you choose what to scan next instead of rescanning the whole database automatically. |
 | **Email Platforms (UserScanner)** | Email OSINT via `user-scanner` — every installed validator (220 at this release), with masked recovery email + phone hints and honest Unavailable/Rate-Limited separation. Loud checks are opt-in and counted live. |
 | **Phone Intelligence (Beta)** | Offline `phonenumbers` metadata (E.164, region, carrier allocation, timezone, line type) plus every installed `phonsint` validator — social, auth, shopping, and CRM registration checks with masked recovery email, display name, avatar, and regional datacenter hints. |
 | **TLS Profile Email Checks** | curl-cffi profiles (Chrome 150 desktop / Chrome 131 Android / Chrome 120) for UserScanner's impersonation-backed validators; the rest use plain HTTP. |
@@ -112,7 +112,7 @@
 - **Network & Proxy** — Maigret proxy support via Settings → Network & Proxy (`socks5://` / `http://`), plus an optional proxy pool that rotates one proxy per email scan.
 - **Email Options + Pivots** — Concurrency 4–30, Found-Only, TLS profile, retry of blocked checks, opt-in loud validators, category/module pickers, and PDF profile photos. Pivot review is on by default: finished results expose handles and addresses as one-tap username/email pivots.
 - **Breach Intelligence** — Consent-gated Hudson Rock checks for username and email results; the target is only sent after you press Query.
-- **Recursive Results Stay Whole** — Discovered IDs are scanned without replacing the primary result set; each secondary find carries a `via <id>` tag.
+- **Recursive Results Stay Whole** — Discovered IDs are collected after the primary scan and presented in a review sheet; choose any target to run as its own normal scan, with no hidden full-database rescans or automatic duplicate rows.
 - **Concurrent Username + Email** — The two engines are independent, so a username scan and an email scan can run together; a second scan of the same type is blocked instead of silently cancelling the live one.
 - **Native Android Back** — Flet 1.1.4 `View.can_pop`/`on_confirm_pop`: Back closes an open dialog first, then leaves Results/Sites, then returns Settings/History to the Home tab. It exits only at the Home root instead of closing from every screen.
 - **Full-Database Background Scans (11,000+ live sites)** — A full sweep can take several minutes, so `flet-notifications` keeps it running in the background with a `dataSync` foreground service, live progress, and Cancel. Completion/failure alerts open the same Results; the screen wake lock releases when the app leaves the screen, while a partial CPU wake lock keeps the scan running. A recreated activity reattaches to the live job and the same Results surface.

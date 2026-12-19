@@ -448,6 +448,96 @@ def _pivot_sheet(app_state, controller) -> ft.BottomSheet | None:
     )
 
 
+def _recursive_pivot_sheet(app_state, controller) -> ft.BottomSheet | None:
+    """Review card for IDs discovered in claimed profiles (never auto-scanned)."""
+    raw = list(getattr(app_state, "recursive_candidates", None) or [])
+    if not raw:
+        raw = [
+            {"value": str(value), "id_type": "username"}
+            for value in (getattr(app_state, "recursive_new_ids", None) or ())
+            if str(value).strip()
+        ]
+    candidates: list[tuple[str, str]] = []
+    for item in raw:
+        if isinstance(item, dict):
+            value = str(item.get("value") or "").strip()
+            id_type = str(item.get("id_type") or "username")
+        else:
+            value = str(item).strip()
+            id_type = "username"
+        if value:
+            candidates.append((value, id_type))
+    if not candidates:
+        return None
+
+    def _scan_candidate(value: str, id_type: str):
+        from core.constants import MODE_USERNAME
+
+        controller.close_dialog()
+        app_state.search_mode = MODE_USERNAME
+        app_state.search_progress = app_state.username_progress
+        controller.show_results()
+        asyncio.create_task(controller.start_search(value, id_type=id_type))
+
+    type_labels = {
+        "username": "Username",
+        "email": "Email",
+        "phone": "Phone",
+    }
+    primary = (
+        getattr(app_state, "last_results_username", "")
+        or getattr(app_state, "current_username", "")
+        or "this scan"
+    )
+    rows: list[ft.Control] = [
+        ft.Container(
+            content=ft.Text(
+                f"Discovered IDs from {primary}",
+                size=14,
+                weight=ft.FontWeight.W_600,
+            ),
+            padding=ft.Padding(16, 8, 16, 4),
+        ),
+        ft.Container(
+            content=ft.Text(
+                "IDs found in the claimed profiles. Nothing is scanned "
+                "automatically — choose a target to scan.",
+                size=11,
+                color=ft.Colors.ON_SURFACE_VARIANT,
+            ),
+            padding=ft.Padding(16, 0, 16, 8),
+        ),
+    ]
+    for value, id_type in candidates:
+        label = type_labels.get(id_type.lower(), id_type.replace("_", " ").title())
+        rows.append(
+            ft.ListTile(
+                leading=ft.Icon(
+                    ft.Icons.PERSON_SEARCH_ROUNDED, color=AppColors.PRIMARY
+                ),
+                title=ft.Text(value, weight=ft.FontWeight.W_600),
+                subtitle=ft.Text(f"Identifier type: {label or 'Identifier'}", size=11),
+                trailing=ft.TextButton(
+                    "Scan",
+                    on_click=lambda _e, item=value, kind=id_type: _scan_candidate(
+                        item, kind
+                    ),
+                ),
+            )
+        )
+
+    return ft.BottomSheet(
+        content=ft.Container(
+            content=ft.ListView(rows, spacing=0),
+            height=460,
+            padding=ft.Padding(0, 8, 0, 16),
+        ),
+        scrollable=True,
+        show_drag_handle=True,
+        on_dismiss=lambda _e: controller.close_dialog(),
+    )
+
+
 def _hudson_flow(app_state, controller) -> None:
     """Consent-gated Hudson Rock breach check for the current target."""
     from core import tokens
@@ -1927,6 +2017,13 @@ def AppShell() -> Control:
             set_active_dialog(sheet)
 
     controller.show_email_pivots = _show_email_pivots
+
+    def _show_recursive_pivots():
+        sheet = _recursive_pivot_sheet(state, controller)
+        if sheet is not None:
+            set_active_dialog(sheet)
+
+    controller.show_recursive_pivots = _show_recursive_pivots
 
     def _system_back() -> bool:
         # Flet 1.1.4 delivers Android Back through the root View's

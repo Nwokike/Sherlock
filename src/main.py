@@ -1057,7 +1057,7 @@ class AppController:
 
     # --- Search -------------------------------------------------------
 
-    async def start_search(self, username: str) -> None:
+    async def start_search(self, username: str, id_type: str = "username") -> None:
         """Run a sherlock search. The UI layer (AppShell/HomeScreen) is
         responsible for calling `controller.show_results()` separately
         to switch to the results view — that keeps view navigation in
@@ -1069,6 +1069,7 @@ class AppController:
         target_clean = username.strip()
         if not target_clean:
             return
+        id_type = str(id_type or "username").strip().lower() or "username"
 
         # SMART RE-ATTACH: If this exact username is already live, show it.
         if (
@@ -1141,6 +1142,7 @@ class AppController:
         state.search_error = None
         state.recursive_targets = 0
         state.recursive_new_ids = ()
+        state.recursive_candidates = []
         state.recursive_current = ""
         state.recursive_found = 0
         state.recursive_errors = 0
@@ -1188,6 +1190,7 @@ class AppController:
                 on_progress=self._progress_from_thread,
                 timeout=state.timeout,
                 after_primary=self._on_username_primary_done,
+                id_type=id_type,
             )
             # If this scan was cancelled or superseded by another username
             # scan, do not clobber state. An email-mode view does not
@@ -1249,6 +1252,28 @@ class AppController:
                     f"{len(result.errors)} errors"
                 ),
             )
+            candidates = list(getattr(state, "recursive_candidates", None) or [])
+            if (
+                getattr(state, "recursive_search", False)
+                and candidates
+                and self._controller_methods
+                and getattr(state, "search_mode", MODE_USERNAME) == MODE_USERNAME
+            ):
+                try:
+                    self._controller_methods.show_results()
+                    self._controller_methods.show_recursive_pivots()
+                    logger.info(
+                        "Recursive review ready for %r: %d discovered ID(s)",
+                        username,
+                        len(candidates),
+                    )
+                except Exception as exc:
+                    # The page may have been destroyed while the scan ran;
+                    # results are stored, so never fail the scan for a sheet.
+                    logger.info(
+                        "Recursive review could not open after username scan: %s",
+                        exc,
+                    )
         except asyncio.CancelledError:
             logger.info("WATCHDOG: username search %r killed mid-flight", username)
             raise
@@ -2260,8 +2285,32 @@ class AppController:
                 state.enrichments.update(snapshot["enrichments"])
                 state.enrichment_version += 1
             recursion = snapshot.get("recursion") or {}
-            state.recursive_targets = int(recursion.get("targets", 0) or 0)
-            state.recursive_new_ids = tuple(recursion.get("new_ids") or ())
+            raw_new_ids = tuple(recursion.get("new_ids") or ())
+            raw_candidates = recursion.get("candidates")
+            normalized_candidates: list[dict] = []
+            if isinstance(raw_candidates, list):
+                for item in raw_candidates:
+                    if isinstance(item, dict):
+                        value = str(item.get("value") or "").strip()
+                        candidate_type = str(item.get("id_type") or "username")
+                    else:
+                        value = str(item).strip()
+                        candidate_type = "username"
+                    if value:
+                        normalized_candidates.append(
+                            {"value": value, "id_type": candidate_type}
+                        )
+            if not normalized_candidates:
+                normalized_candidates = [
+                    {"value": str(value), "id_type": "username"}
+                    for value in raw_new_ids
+                    if str(value).strip()
+                ]
+            state.recursive_targets = int(recursion.get("targets", 0) or 0) or len(
+                normalized_candidates
+            )
+            state.recursive_new_ids = raw_new_ids
+            state.recursive_candidates = normalized_candidates
             state.recursive_found = int(recursion.get("found", 0) or 0)
             state.recursive_errors = int(recursion.get("errors", 0) or 0)
             state.recursive_current = ""
@@ -2296,6 +2345,7 @@ class AppController:
             all_email = snapshot.get("email_results", [])
             state.recursive_targets = 0
             state.recursive_new_ids = ()
+            state.recursive_candidates = []
             state.recursive_found = 0
             state.recursive_errors = 0
             state.recursive_current = ""
@@ -2357,9 +2407,10 @@ class AppController:
 
     def _on_username_primary_done(self, query: str, found: int, total: int) -> None:
         """Bridge from the scan worker thread: save history the moment the
-        PRIMARY pass completes — the recursive tail can run much longer and
-        the final (upserting) save only happens after it. Owner report:
-        Recent must populate as soon as the user sees the scan 'finish'."""
+        PRIMARY pass completes — discovery collection and finalization still
+        follow, and the final (upserting) save only happens after them. Owner
+        report: Recent must populate as soon as the user sees the scan
+        'finish'."""
         loop = self._main_loop
         if loop is None or not loop.is_running():
             logger.warning("Primary-done history bridge skipped (no main loop)")
@@ -2449,6 +2500,7 @@ class AppController:
                     "recursion": {
                         "targets": int(state.recursive_targets or 0),
                         "new_ids": list(state.recursive_new_ids or ()),
+                        "candidates": list(state.recursive_candidates or []),
                         "found": int(state.recursive_found or 0),
                         "errors": int(state.recursive_errors or 0),
                     },
@@ -2507,7 +2559,7 @@ class AppController:
                 entries = json.loads(raw) if raw else []
                 # Upsert: a username scan saves when its PRIMARY pass
                 # completes (so Recent appears immediately) and again after
-                # the recursive tail with final counts — same query+mode
+                # discovery collection with final counts — same query+mode
                 # replaces, no dupes.
                 if (
                     entries

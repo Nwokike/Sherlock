@@ -3,6 +3,11 @@ date — works fully offline. One line per release; keep the entry for the
 current APP_VERSION in sync when bumping (guarded by tests)."""
 
 CHANGELOG: dict[str, str] = {
+    "2.5.1": (
+        "• Username scans now reach 100%: Maigret timeout defaults are counted as errors instead of being silently dropped\n"
+        "• Recursive search now opens a review sheet with discovered IDs; choose which target to scan instead of automatic full-database rescans and duplicate results\n"
+        "• Maigret stays unpatched: false-positive site fixes arrive through upstream releases and the existing Update Site Database action\n"
+    ),
     "2.5.0": (
         "• Email engine rebuilt on UserScanner: every installed validator and the WomanLog false positive is gone\n"
         "• Loud checks are a real switch: off by default, enable them in Settings or from the email search bar with live counts\n"

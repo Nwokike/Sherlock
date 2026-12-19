@@ -1,8 +1,8 @@
 """Application-wide constants."""
 
 APP_NAME = "Sherlock"
-APP_VERSION = "2.5.0"
-APP_BUILD_NUMBER = 16
+APP_VERSION = "2.5.1"
+APP_BUILD_NUMBER = 17
 
 # ── Update & Distribution URLs ─────────────────────────────────────────
 UPDATE_CONFIG_URL = (

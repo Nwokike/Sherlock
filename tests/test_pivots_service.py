@@ -159,3 +159,55 @@ def test_pivot_sheet_exposes_one_tap_scans():
     assert "octo@realdomain.com" in titles
     buttons = {tile.trailing.content for tile in tiles}
     assert buttons == {"Scan username", "Scan email"}
+
+
+def test_recursive_pivot_sheet_exposes_scan_targets_without_auto_scan():
+    from types import SimpleNamespace
+
+    import flet as ft
+
+    from app_shell import _recursive_pivot_sheet
+
+    app_state = SimpleNamespace(
+        recursive_candidates=[
+            {"value": "nwokike.onyeka", "id_type": "username"},
+            {"value": "user@example.com", "id_type": "email"},
+        ],
+        recursive_new_ids=("nwokike.onyeka", "user@example.com"),
+        last_results_username="nwokikeonyeka",
+        current_username="nwokikeonyeka",
+        search_mode="username",
+        search_progress=None,
+        username_progress=None,
+    )
+
+    class _Controller:
+        def __init__(self):
+            self.closed = 0
+            self.scans: list[tuple[str, str]] = []
+
+        def close_dialog(self):
+            self.closed += 1
+
+        def show_results(self):
+            pass
+
+        async def start_search(self, target, id_type="username"):
+            self.scans.append((target, id_type))
+
+    controller = _Controller()
+    sheet = _recursive_pivot_sheet(app_state, controller)
+    assert sheet is not None
+    tiles = [
+        control
+        for control in sheet.content.content.controls
+        if isinstance(control, ft.ListTile)
+    ]
+    titles = {tile.title.value for tile in tiles}
+    assert titles == {"nwokike.onyeka", "user@example.com"}
+    subtitles = {tile.subtitle.value for tile in tiles}
+    assert "Identifier type: Username" in subtitles
+    assert "Identifier type: Email" in subtitles
+    assert {tile.trailing.content for tile in tiles} == {"Scan"}
+    # Nothing is scanned until the user taps a row.
+    assert controller.scans == []

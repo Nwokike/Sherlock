@@ -251,12 +251,14 @@ class AppState:
     viewport_width: int = 0
     # Live census of Maigret's adult tag (`porn` — the DB has no `nsfw` tag).
     adult_sites_total: int = 0
-    # Recursive pass outcome for the current search (worker-thread writes;
-    # read on progress ticks). Honest UI instead of a silent toggle.
+    # Recursive discovery outcome for the current search (worker-thread
+    # writes; read on progress ticks). Discoveries are reviewed, never
+    # scanned automatically.
     recursive_targets: int = 0
     recursive_new_ids: list | None = None
-    # Live recursion progress: which secondary id is being scanned and how
-    # many profiles the secondary passes have added to the same result set.
+    # [{value, id_type}] candidates shown in the review sheet.
+    recursive_candidates: list | None = None
+    # Legacy counters kept for restoring older history snapshots.
     recursive_current: str = ""
     recursive_found: int = 0
     recursive_errors: int = 0
@@ -313,6 +315,7 @@ class AppState:
         # next renders (navigation), which is all it needs.
         object.__setattr__(self, "selected_sites", [])
         self.recursive_new_ids = []
+        self.recursive_candidates = []
         self.ignore_ids = []
         self.include_tags = []
         self.exclude_tags = []

@@ -90,6 +90,51 @@ def test_open_cached_username_result(fake_page):
     assert results_shown == [1]
 
 
+def test_open_cached_username_restores_recursive_candidates(fake_page):
+    controller = AppController(fake_page)
+    controller._controller_methods = MagicMock()
+    controller._controller_methods.show_results = lambda: None
+
+    state.results_cache.clear()
+    state.set_cached_result(
+        MODE_USERNAME,
+        "alice",
+        {
+            "query": "alice",
+            "mode": MODE_USERNAME,
+            "total": 1,
+            "checked": 1,
+            "found": [],
+            "not_found": [],
+            "errors": [],
+            "recursion": {
+                "targets": 1,
+                "new_ids": ["bob"],
+                "candidates": [{"value": "bob", "id_type": "username"}],
+            },
+        },
+    )
+    assert controller.open_cached_result("alice", MODE_USERNAME) is True
+    assert state.recursive_targets == 1
+    assert state.recursive_candidates == [{"value": "bob", "id_type": "username"}]
+
+    # Older snapshots predate recursive_candidates; recover them as usernames.
+    state.set_cached_result(
+        MODE_USERNAME,
+        "carol",
+        {
+            "query": "carol",
+            "mode": MODE_USERNAME,
+            "total": 1,
+            "checked": 1,
+            "recursion": {"targets": 1, "new_ids": ["dave"]},
+        },
+    )
+    assert controller.open_cached_result("carol", MODE_USERNAME) is True
+    assert state.recursive_targets == 1
+    assert state.recursive_candidates == [{"value": "dave", "id_type": "username"}]
+
+
 def test_open_cached_email_result(fake_page):
     controller = AppController(fake_page)
     results_shown = []

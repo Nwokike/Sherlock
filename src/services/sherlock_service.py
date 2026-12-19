@@ -336,6 +336,8 @@ class _MaigretQueryNotify:
         self.sites_lookup = sites_lookup or {}
         self.last_update_time = time.monotonic()
         self.collector: list[SiteResult] = []
+        self._reported_result_ids: set[int] = set()
+        self._reported_result_keys: set[tuple[str, str]] = set()
         self._enrich_requests = 0
         self.issue_counts: dict[str, int] = {}
 
@@ -347,6 +349,13 @@ class _MaigretQueryNotify:
     def update(self, result: Any, is_similar: bool = False, *args, **kwargs) -> None:
         if self.cancel_event.is_set():
             return
+        self._reported_result_ids.add(id(result))
+        self._reported_result_keys.add(
+            (
+                str(getattr(result, "site_name", "") or ""),
+                str(getattr(result, "site_url_user", "") or ""),
+            )
+        )
 
         status_obj = getattr(result, "status", None)
         status_name = (
@@ -459,6 +468,35 @@ class _MaigretQueryNotify:
                     except Exception:
                         pass
 
+    def reconcile(self, output_container: dict[str, Any] | None) -> int:
+        """Record results Maigret put in output_container without notifying us.
+
+        Maigret's executor returns its timeout default result directly into
+        output_container when a site check outlives the outer wait, so
+        query_notify.update() is never called for those sites. Reconcile them
+        here so checked_sites reaches total_sites and they show as errors.
+        """
+        if not output_container or self.cancel_event.is_set():
+            return 0
+        added = 0
+        for raw in output_container.values():
+            if not isinstance(raw, dict):
+                continue
+            result = raw.get("status")
+            if result is None:
+                continue
+            if id(result) in self._reported_result_ids:
+                continue
+            key = (
+                str(getattr(result, "site_name", "") or ""),
+                str(getattr(result, "site_url_user", "") or ""),
+            )
+            if key in self._reported_result_keys:
+                continue
+            self.update(result, bool(raw.get("is_similar", False)))
+            added += 1
+        return added
+
     def _note_issue(self, message: str) -> None:
         key = str(message).split(":")[0].strip()[:60] or "issue"
         self.issue_counts[key] = self.issue_counts.get(key, 0) + 1
@@ -541,12 +579,12 @@ def _collect_recursive_targets(
     already: list[str],
     ignore_ids: tuple[str, ...] = (),
 ) -> dict[str, str]:
-    """Extract every secondary scan target ({id: id_type}) from primary passes.
+    """Extract secondary scan candidates ({id: id_type}) from primary passes.
 
-    Upstream parity: maigret's CLI adds every discovered id to the worklist,
-    so no artificial target cap exists here — dedupe against everything
-    already scanned is the only filter. Values come from output_container,
-    populated when is_parsing_enabled (extract_info) is on.
+    Values come from output_container, populated when is_parsing_enabled
+    (extract_info) is on. Dedupe against everything already scanned and skip
+    malformed or internal numeric username tokens (for example a platform's
+    numeric Facebook ID stored in a profile field).
     """
     from maigret.maigret import extract_ids_from_results
 
@@ -561,12 +599,20 @@ def _collect_recursive_targets(
         except Exception as exc:
             logger.warning("Recursive ID extraction failed: %s", exc)
             continue
-        for new_id, id_type in found.items():
-            key = str(new_id).lower()
-            if not key or key in seen or key in ignored:
+        for raw_id, raw_type in found.items():
+            id_type = str(raw_type or "username")
+            value = str(raw_id).strip()
+            if not value or any(ch.isspace() or ord(ch) < 32 for ch in value):
+                continue
+            if len(value) > 128:
+                continue
+            if id_type.lower() == "username" and value.isdigit():
+                continue
+            key = value.lower()
+            if key in seen or key in ignored:
                 continue
             seen.add(key)
-            discovered[str(new_id)] = str(id_type)
+            discovered[value] = id_type
     return discovered
 
 
@@ -615,6 +661,7 @@ def _run_maigret_worker_thread(
     cloudflare_bypass: dict | None = None,
     ignore_ids: tuple[str, ...] = (),
     after_primary: Callable[[str, Any], None] | None = None,
+    id_type: str = "username",
 ) -> SearchProgress | None:
     """Run Maigret scan inside an isolated background OS thread with its own event loop.
 
@@ -648,11 +695,11 @@ def _run_maigret_worker_thread(
             logger.debug("DNS pre-warm skipped: %s", exc)
 
         # Per-target output containers, kept for the optional recursive
-        # second pass (they carry ids_usernames/ids_links when parsing on).
+        # discovery pass (they carry ids_usernames/ids_links when parsing on).
         containers: dict[str, Any] = {}
         # One visible result set for the whole session. Every primary target
-        # (comma/space lists, {?} variants) and every recursive discovery is
-        # merged into this object, so no target is ever dropped.
+        # (comma/space lists, {?} variants) is merged into this object, so no
+        # target is ever dropped.
         initial_targets = list(targets)
         aggregate = SearchProgress(
             username=initial_targets[0] if initial_targets else "",
@@ -694,6 +741,7 @@ def _run_maigret_worker_thread(
                         is_enrich_enabled=deep_enrich,
                         retries=retry_count,
                         output_container=output_container,
+                        id_type=id_type,
                         keywords=keywords,
                         cookies=cookies_path,
                         i2p_proxy=i2p_proxy,
@@ -711,39 +759,52 @@ def _run_maigret_worker_thread(
                 logger.exception("Maigret search encountered an error: %s", exc)
                 raise
 
+            # Maigret's executor returns timed-out sites directly into
+            # output_container without calling query_notify.update(). Add
+            # those rows before publishing progress so the scan reaches 100%
+            # and the dropped timeout sites are visible in Errors.
+            reconciled = 0
+            try:
+                reconciled = query_notify.reconcile(output_container)
+            except Exception:
+                logger.exception("Progress reconciliation failed for %s", tgt)
+            if reconciled:
+                logger.info(
+                    "Progress reconciled for %s: %d site result(s) not reported by Maigret",
+                    tgt,
+                    reconciled,
+                )
+
             on_progress_cb(aggregate)
             if after_primary and not cancel_event.is_set():
                 # Owner: history must register the moment the PRIMARY pass
-                # finishes — the recursive tail may run much longer and the
-                # final save (which upserts this entry) comes after it.
+                # finishes; the final save after the review pass upserts it.
                 try:
                     after_primary(tgt, aggregate)
                 except Exception:
                     logger.exception("Primary-completion hook failed for %s", tgt)
 
-        # ── Recursive second pass (state.recursive_search, opt-in) ────
-        # Depth is capped at 2 BY CONSTRUCTION: ids discovered during these
-        # secondary scans are never expanded again.
-        if (
-            recursive
-            and db is not None
-            and containers
-            and not cancel_event.is_set()
-        ):
+        # ── Recursive discovery pass (state.recursive_search, opt-in) ────
+        # Discover IDs from the claimed profiles and present them for review.
+        # Never rescan the whole database automatically: the user chooses a
+        # candidate in the review sheet, which starts a normal visible scan.
+        if recursive and db is not None and containers and not cancel_event.is_set():
             discovered = _collect_recursive_targets(
                 containers, db, targets, ignore_ids
             )
-
-            # Report the outcome on the progress UI — an ON toggle that finds
-            # nothing should say so instead of looking dead.
-            app_state.recursive_targets = len(discovered)
+            candidates = [
+                {"value": value, "id_type": id_type}
+                for value, id_type in discovered.items()
+            ]
+            app_state.recursive_targets = len(candidates)
             app_state.recursive_new_ids = tuple(discovered)
+            app_state.recursive_candidates = candidates
             app_state.recursive_found = 0
             app_state.recursive_errors = 0
             app_state.recursive_current = ""
             if discovered:
                 logger.info(
-                    "Recursive search: %d secondary target(s): %s",
+                    "Recursive discovery: %d ID(s) ready for review: %s",
                     len(discovered),
                     ", ".join(
                         f"{k}({v})" for k, v in list(discovered.items())[:10]
@@ -751,109 +812,12 @@ def _run_maigret_worker_thread(
                 )
             else:
                 logger.info(
-                    "Recursive search: primary pass done, no secondary targets found"
+                    "Recursive discovery: primary pass done, no new IDs found"
                 )
-            for new_id, id_type in discovered.items():
-                if cancel_event.is_set():
-                    break
-                if id_type == "username":
-                    # Same scope the user chose for the primary pass — no
-                    # hidden secondary slice.
-                    sites2: dict[str, Any] = dict(sites_to_scan)
-                else:
-                    try:
-                        sites2 = db.ranked_sites_dict(
-                            disabled=app_state.ignore_exclusions,
-                            excluded_tags=(
-                                [] if app_state.nsfw_enabled else ["porn"]
-                            ),
-                            id_type=id_type,
-                        )
-                    except Exception as exc:
-                        logger.warning(
-                            "Recursive scope failed for %s (%s): %s",
-                            new_id,
-                            id_type,
-                            exc,
-                        )
-                        continue
-                if not sites2:
-                    continue
-
-                # Same list object as state.search_targets (assigned by
-                # reference in search()) — appending keeps the staleness
-                # filter in main._apply_progress from dropping secondary ticks.
-                targets.append(new_id)
-
-                progress2 = SearchProgress(
-                    username=new_id,
-                    total_sites=len(sites2),
-                    is_running=True,
-                )
-                # The primary progress stays on screen; the note says what
-                # the recursive pass is doing right now.
-                app_state.recursive_current = new_id
-                on_progress_cb(aggregate)
-                notify2 = _MaigretQueryNotify(
-                    total=len(sites2),
-                    cancel_event=cancel_event,
-                    progress=progress2,
-                    on_progress=None,
-                    sites_lookup=sites2,
-                )
-                container2: dict[str, Any] = {}
-                containers[new_id] = container2
-                try:
-                    await _await_with_cancel(
-                        maigret_search(
-                            username=new_id,
-                            site_dict=sites2,
-                            logger=engine_log,
-                            query_notify=notify2,
-                            proxy=proxy,
-                            timeout=timeout,
-                            max_connections=max_conns,
-                            no_progressbar=True,
-                            dns_resolver=dns_res,
-                            is_parsing_enabled=extract_info,
-                            is_enrich_enabled=deep_enrich,
-                            retries=retry_count,
-                            output_container=container2,
-                            id_type=id_type,
-                            keywords=keywords,
-                            cookies=cookies_path,
-                            i2p_proxy=i2p_proxy,
-                            check_domains=check_domains,
-                            cloudflare_bypass=cloudflare_bypass,
-                        ),
-                        cancel_event,
-                    )
-                except asyncio.CancelledError:
-                    progress2.is_cancelled = True
-                    if cancel_event.is_set():
-                        break
-                    raise
-                except Exception:
-                    # A failing secondary must not kill the whole scan —
-                    # log it loudly and move to the next discovered id.
-                    logger.exception(
-                        "Recursive scan failed for %s (%s)", new_id, id_type
-                    )
-                finally:
-                    progress2.is_running = False
-                # Merge the discoveries into the visible result set instead
-                # of swapping the Results screen to the secondary target.
-                if progress2.found:
-                    for found_row in progress2.found:
-                        found_row.target = new_id
-                    aggregate.found.extend(progress2.found)
-                    app_state.recursive_found += len(progress2.found)
-                app_state.recursive_errors += len(progress2.errors)
-                on_progress_cb(aggregate)
-                app_state.recursive_current = ""
+            on_progress_cb(aggregate)
 
         # Terminal-grade completion trail (owner diagnoses from device logs):
-        # one line when the WHOLE pipeline (primary + recursive tail) ends.
+        # one line when the WHOLE pipeline (primary + review collection) ends.
         if engine_log.counts:
             issue_summary = ", ".join(
                 f"{name} ×{count}"
@@ -867,11 +831,11 @@ def _run_maigret_worker_thread(
             aggregate.is_cancelled = True
         logger.info(
             "Scan worker finished: %d primary target(s), recursive=%s, "
-            "%d total target(s), %d discovered profile(s)",
+            "%d target(s), %d discovered ID(s) for review",
             n_primary,
             "on" if recursive else "off",
             len(targets),
-            app_state.recursive_found if recursive else 0,
+            app_state.recursive_targets if recursive else 0,
         )
         return aggregate
 
@@ -1096,6 +1060,7 @@ class SherlockService:
         on_progress: Callable[[SearchProgress], None],
         timeout: int = 10,
         after_primary: Callable[[str, int, int], None] | None = None,
+        id_type: str = "username",
     ) -> SearchProgress:
         """Run Maigret search on an isolated worker thread with active settings filters."""
         if not _MAIGRET_AVAILABLE:
@@ -1103,18 +1068,27 @@ class SherlockService:
 
         from core.state import state
 
-        targets = parse_usernames(username)
+        id_type = str(id_type or "username").strip().lower() or "username"
         ignored = {str(item).lower() for item in (getattr(state, "ignore_ids", None) or [])}
-        if ignored:
-            targets = [t for t in targets if t.lower() not in ignored]
-        if getattr(state, "permute_usernames", False) and len(targets) > 1:
-            # Maigret --permute (strict): combinations of the supplied names.
-            from maigret.permutator import Permute
+        if id_type == "username":
+            targets = parse_usernames(username)
+            if ignored:
+                targets = [t for t in targets if t.lower() not in ignored]
+            if getattr(state, "permute_usernames", False) and len(targets) > 1:
+                # Maigret --permute (strict): combinations of the supplied names.
+                from maigret.permutator import Permute
 
-            targets = list(
-                Permute(
-                    dict.fromkeys(targets, "username")
-                ).gather(method="strict")
+                targets = list(
+                    Permute(
+                        dict.fromkeys(targets, "username")
+                    ).gather(method="strict")
+                )
+        else:
+            target_clean = username.strip()
+            targets = (
+                [target_clean]
+                if target_clean and target_clean.lower() not in ignored
+                else []
             )
         state.search_targets = targets
         state.target_results = {}
@@ -1125,8 +1099,30 @@ class SherlockService:
         if not self._sites_dict:
             await self.load_sites()
 
-        sites_to_scan = dict(self._sites_dict)
-        if state.selected_sites:
+        if id_type == "username":
+            sites_to_scan = dict(self._sites_dict)
+        else:
+            if self._db is None:
+                raise RuntimeError("Maigret site database is not available")
+            excluded_tags = [] if state.nsfw_enabled else ["porn"]
+            excluded_tags.extend(
+                tag
+                for tag in (getattr(state, "exclude_tags", None) or [])
+                if tag and tag.lower() not in {item.lower() for item in excluded_tags}
+            )
+            try:
+                sites_to_scan = self._db.ranked_sites_dict(
+                    disabled=state.ignore_exclusions,
+                    excluded_tags=excluded_tags,
+                    id_type=id_type,
+                )
+            except Exception as exc:
+                raise RuntimeError(
+                    f"No sites available for identifier type '{id_type}': {exc}"
+                ) from exc
+        # The Sites picker selects username-typed sites; applying it to an
+        # email/phone/other identifier scope can arbitrarily narrow or zero it.
+        if id_type == "username" and state.selected_sites:
             selected_set = {s.lower() for s in state.selected_sites}
             sites_to_scan = {
                 k: v for k, v in sites_to_scan.items() if k.lower() in selected_set
@@ -1216,6 +1212,7 @@ class SherlockService:
             cloudflare_bypass=cloudflare_bypass,
             ignore_ids=tuple(ignored),
             after_primary=_after_primary if after_primary else None,
+            id_type=id_type,
         )
 
         for tgt in targets:

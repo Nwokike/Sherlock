@@ -209,7 +209,11 @@ class TestUpdateDialog:
         texts = [node.value or "" for node in walk_texts(page.dialog)]
         assert "What's New:" in texts
         # Each bundled note is its own line, not a collapsed paragraph.
-        assert any("Email engine rebuilt on UserScanner" in text for text in texts)
+        from core.changelog import CHANGELOG
+        from core.constants import APP_VERSION
+
+        first_note = CHANGELOG[APP_VERSION].splitlines()[0].lstrip("• ").strip()
+        assert any(first_note in text for text in texts)
         assert all("\n" not in text for text in texts if text)
 
     def test_show_announcement_dialog_smoke(self):

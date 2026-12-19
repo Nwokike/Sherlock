@@ -37,8 +37,8 @@ def ActiveScanBanner(
 
     pct = int(checked / max(total, 1) * 100) if total > 0 else 0
     if finishing:
-        # Counts are full but the engine hasn't returned (drains / the
-        # recursive follow-up tail) — say that instead of a stuck 100%.
+        # Counts are full but the engine hasn't returned (drains / final
+        # reconciliation) — say that instead of a stuck 100%.
         progress_str = f"Finishing… {checked}/{total}"
     else:
         progress_str = f"{checked}/{total} ({pct}%)" if total > 0 else "Initializing..."

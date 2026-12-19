@@ -270,6 +270,25 @@ class TestRecursiveTargetExtraction:
         got = _collect_recursive_targets(containers, self._stub_db(), ["alice", "bob"])
         assert got == {"vkuser": "vk_id", "secondaryuser": "username"}
 
+    def test_filters_numeric_username_noise_but_keeps_typed_ids(self):
+        from services.sherlock_service import _collect_recursive_targets
+
+        containers = {
+            "alice": {
+                "X": {
+                    "ids_usernames": {
+                        "3092279361006302": "username",
+                        "12345": "vk_id",
+                        "  ": "username",
+                        "bad name": "username",
+                    },
+                    "ids_links": [],
+                }
+            },
+        }
+        got = _collect_recursive_targets(containers, self._stub_db(), ["alice"])
+        assert got == {"12345": "vk_id"}
+
     def test_dedupes_against_already_scanned(self):
         from services.sherlock_service import _collect_recursive_targets
 

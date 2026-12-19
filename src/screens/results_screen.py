@@ -1234,44 +1234,41 @@ def ResultsScreen() -> Control:
         and state.recursive_search
         and (is_running or username_view.checked)
     ):
-        secondary = int(state.recursive_targets or 0)
-        ids = tuple(state.recursive_new_ids or ())
-        found_via_recursion = int(state.recursive_found or 0)
-        recursion_errors = int(state.recursive_errors or 0)
-        current_id = str(state.recursive_current or "")
-        if current_id:
-            note = (
-                f"Recursive: scanning {current_id} · "
-                f"{found_via_recursion} profile(s) added so far"
-            )
-            note_color = AppColors.SUCCESS
+        candidates = list(getattr(state, "recursive_candidates", None) or [])
+        secondary = int(state.recursive_targets or 0) or len(candidates)
+        if is_running:
+            note = "Recursive: collecting discovered IDs…"
+            note_color = ft.Colors.ON_SURFACE_VARIANT
         elif secondary:
-            note = (
-                f"Recursive: {secondary} secondary target(s) · "
-                f"{found_via_recursion} profile(s) added"
-            )
-            if recursion_errors:
-                note += f" · {recursion_errors} check error(s)"
-            note += " — " + ", ".join(str(item) for item in ids)
+            note = f"Recursive: {secondary} discovered ID(s) ready to review"
             note_color = AppColors.SUCCESS
-        elif is_running:
-            note = "Recursive: looking for secondary IDs…"
-            note_color = ft.Colors.ON_SURFACE_VARIANT
         else:
-            note = "Recursive: no secondary IDs found in this scan"
+            note = "Recursive: no new IDs found in this scan"
             note_color = ft.Colors.ON_SURFACE_VARIANT
+        note_controls: list[ft.Control] = [
+            ft.Icon(ft.Icons.SYNC_ALT_ROUNDED, size=14, color=note_color),
+            ft.Text(
+                note,
+                size=tokens.FONT_XS,
+                color=note_color,
+                no_wrap=False,
+                expand=True,
+            ),
+        ]
+        if secondary and not is_running:
+            review = getattr(controller, "show_recursive_pivots", None)
+            if callable(review):
+                note_controls.append(
+                    ft.TextButton(
+                        "Review",
+                        on_click=lambda _e: review(),
+                    )
+                )
         recursion_note = ft.Container(
             content=ft.Row(
-                [
-                    ft.Icon(ft.Icons.SYNC_ALT_ROUNDED, size=14, color=note_color),
-                    ft.Text(
-                        note,
-                        size=tokens.FONT_XS,
-                        color=note_color,
-                        no_wrap=False,
-                    ),
-                ],
+                note_controls,
                 spacing=tokens.SPACE_SM,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
             ),
             padding=ft.Padding(
                 tokens.SPACE_XL, 0, tokens.SPACE_XL, tokens.SPACE_XS

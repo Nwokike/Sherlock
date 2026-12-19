@@ -1,6 +1,6 @@
 [project]
 name = "sherlock"
-version = "2.5.0"
+version = "2.5.1"
 description = "Sherlock: Hunt down social media accounts by username, email and phone across thousands of networks."
 readme = "README.md"
 requires-python = ">=3.14"
@@ -28,7 +28,7 @@ dependencies = [
 [tool.flet]
 org = "ng.kiri"
 product = "Sherlock"
-build_number = 16
+build_number = 17
 
 [tool.flet.app]
 path = "src"

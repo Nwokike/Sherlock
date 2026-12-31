@@ -442,8 +442,10 @@ graph Cypher copy · **P4-5** cached-avatar embeds in PDF enrichment cards ·
 cheat-sheet.
 
 **P1-5 NativeAd preview REMOVED at owner's direction (2026-09-23)**: ads must never be
-user-toggleable — Sherlock's monetization is untouchable; `ad_service.py`/`banner_ad.py` are
+user-toggleable — Sherlock's monetization is untouchable; `ad_service.py`/`banner_ad.py` were
 byte-identical to their pre-update state (verified: empty git diff vs the original commit).
+The later 2.6.0 banner-to-native replacement is tracked in §12; `ad_service.py` and UMP
+consent remain untouched.
 **Defaults restored at owner's direction**: the mobile Top-500 scan-depth default was reverted —
 `scan_depth` defaults to `"all"` everywhere, exactly as before the update; new features are all
 opt-in/off so out-of-the-box behavior matches the pre-update app.
@@ -574,3 +576,167 @@ one-pass retry of rate-limited or unavailable checks at half concurrency, and a 
 re-check of a single platform from its dossier. `run_all(proxy=...)` is a no-op in 1.0.3 and is
 not used; `method_filter`, "frequent rate limit" and a multi-platform password-recovery skip are
 not claimed because v2 does not provide that metadata (only Adobe carries a recovery probe).
+
+---
+
+## 12. 2.6.0 re-study (2026-12-31) — Flet 1.2.3, Maigret 0.6.8, native ads
+
+**Method:** re-read the installed `.venv` sources for Flet 1.2.3 / flet-ads 1.2.3 /
+flet-notifications 1.2.3 / Maigret 0.6.8, checked the upstream release notes for Flet
+1.2.0–1.2.3 and Maigret 0.6.8, and read Flet's current Windows packaging docs and build
+template (`Runner.rc`, `cookiecutter.json`). Every API below was verified in source or by
+execution, not written from memory.
+
+### Versions
+
+| Package | 2.5.1 | 2.6.0 | Why |
+|---|---|---|---|
+| flet | 1.1.4 | **1.2.3** | 1.2.0 (Dec 24): Flutter 3.50.4 / CPython 3.14.11 / JDK 21, new ads API, dialog/back fixes, Windows ICU fix; 1.2.1–1.2.3 bug fixes. Runtime-only break fixed: `SegmentedButton.selected` is now a client-updated `set[str]`. |
+| flet-ads | 1.1.4 | **1.2.3** | Adds `NativeAd` (SMALL/MEDIUM templates), richer `AdErrorEvent.message/code/domain`, `AdLoadEvent.response_id/adapter`; `PaidAdEvent` unit change unused by app |
+| flet-notifications | 1.1.4 | **1.2.3** | No API changes; picks up Flet 1.2's Windows ICU startup fix |
+| maigret | 0.6.7 | **0.6.8** | 10,335 → **31,073** username-enabled sites (32,109 raw; 30,767 excluding porn), false-positive fixes, `MaigretCheckResult.confidence` (`high`/`medium`/`low`), optional PDF extra; lock keeps `curl-cffi 0.16.3` (`>=0.16,<0.17.1`) |
+
+### Flet 1.2.3 findings
+
+- **Breaking runtime shape:** `SegmentedButton.selected` is annotated `set[str]` and the docs
+  state handlers receive values as a set after a client change. `settings_screen.py` used
+  `selected[0]` in three handlers (retries, DNS resolver, enrichment mode); replaced with
+  `_selected_segment(control, default)` accepting set/list/str/empty.
+- **New API adopted:** `SearchBar.blur()` (async; hides the mobile keyboard). Both the
+  SearchBar `on_submit` and the separate Scan button route through `_dismiss_search_keyboard`;
+  the previous draft passed no event control, so the call was a no-op for the button.
+  `text_input_action=ft.TextInputAction.SEARCH` was added to the Home SearchBar (the Results
+  filter already used it), so the mobile keyboard shows a Search action. The fire-and-forget
+  blur task awaits a wrapper that logs failures instead of leaking an unhandled task error.
+- **NativeAd facts (from installed Python + upstream Dart):** only
+  `NativeAdTemplateType.SMALL` (row; 100 dp Android, `max(100, width/4)` iOS) and `MEDIUM`
+  (card with image/video; 350 dp Android, `width*9/16+182` iOS). There is **no large
+  template**. `_NativeTemplateLayout` constrains width to 400 dp. It is mobile-only
+  (`ensure_mobile` rejects web/desktop), auto-requests on mount, takes no space when
+  unfilled, and only `adProperties` (`unit_id`, `request`, `template_style`,
+  `ad_choices_placement`, `media_aspect_ratio`, `start_muted`) replace the ad — event-handler
+  changes do not. `NativeAdTemplateTextStyle` has size/color/bgcolor/font_style only (no
+  font family).
+- **Dialogs/Back:** 1.2.0 fixed dialog removal/restoration, handler update ordering, two-view
+  back pops, and Android Back closing both a dialog and its View. The root
+  `View.can_pop`/`on_confirm_pop` handler is still required for in-app Results/Sites →
+  dashboard navigation; kept, comments updated. Portal-dialog architecture unchanged.
+- **Other 1.2.0 changes checked:** Windows ICU startup fix; Linux desktop client glibc
+  2.31/2.35 requirement; `Mmap`/`FileStorage` large-transfer speedups; `use_page_size`;
+  DataTable scrolling; WebView on Windows/Linux; WebAuth; CupertinoSheet; Fluent UI; charts.
+  `PaidAdEvent.value` now currency units (app has no `on_paid` handler).
+- **Not adopted:** `FileStorage`/`SharedPreferences`/`StoragePaths` (existing debounced
+  atomic `storage.json` under `FLET_APP_STORAGE_DATA` is stable and tested; Flet docs
+  recommend regular files for frequently written data on desktop/mobile; migrating risks
+  existing user data); `ft.use_page_size` (responsive helper is called from plain Settings
+  row functions, not a component; threading it through 48 `_setting_row` call sites is worse
+  than the working `page.on_resize` viewport state); `MobileAds` (constructing the service
+  would initialise the ads SDK before UMP consent has been gathered); `AppOpenAd`/`RewardedAd`
+  (UX/owner direction); adaptive `BannerAd` sizes (banners removed); `extend_body_behind_appbar`
+  (no visual need); consent-gating native ad rendering (preserves existing startup behaviour);
+  WebAuth/WebView/CupertinoSheet/DataTable/charts/Fluent UI (not applicable or no benefit);
+  SVG-path loading was not proven fixed, so the bytes workaround stays.
+
+### Native ads (banner → native only)
+
+- `components/banner_ad.py` removed; `components/native_ad.py` builds `fta.NativeAd` with
+  `AD_NATIVE_UNIT_ID = "ca-app-pub-5679949845754640/8204587054"`. The old `AD_BANNER_UNIT_ID`
+  is removed; no `BannerAd` remains anywhere.
+- Theme: `SURFACE_CONTAINER_HIGHEST` card (matches app cards), `ON_SURFACE` 15 bold headline,
+  `ON_SURFACE_VARIANT` 12 secondary/tertiary, `ON_PRIMARY` on `PRIMARY` 12 bold CTA. Layout-only
+  centered wrapper with padding — no bgcolor/border/radius/blur ("no glass").
+- Safe gates: desktop/web, missing page, missing `flet_ads`, or empty unit ID return a
+  zero-size container. Load logs `response_id`/`adapter`; error logs `message`/`code`/`domain`.
+  `_handlers(size)` is `lru_cache`d to module-level functions per size, so a parent re-render
+  rebuilds an equal control and does not re-patch the live NativeAd's handlers.
+- Placements (owner-confirmed): Home Medium after Recent + Small after feature cards; Settings
+  8 alternating slots (Preferences M, Scan Parameters S, Email Intelligence M, Phone
+  Intelligence S, Network & Proxy M, Enrichment S, Connection & Speed M, Maigret Engine S;
+  Custom Manifest, AI Analysis, Troubleshooting and About ad-free); Results, Sites, History
+  pinned bottom slots Small (100 dp; pinned Medium would take 350 dp permanently); Live
+  Activity Terminal has no ad.
+- The owner confirmed `AD_NATIVE_UNIT_ID` is a real Native unit created in AdMob. CI's
+  tagged-release guard rejects empty/test IDs; branch builds may hide native ads while empty.
+- UMP `ConsentManager`, the application ID and `main.py`'s consent/preload startup flow are
+  unchanged; the interstitial engine now uses `AdPreloader` (below).
+
+### Interstitials — `flet_ads.AdPreloader` (1.2)
+
+- `services/ad_service.py` now uses `fta.AdPreloader(unit_id=…,
+  ad_format=PreloadAdFormat.INTERSTITIAL, buffer_size=2)` instead of hand-rolled
+  preload/fresh-instance rotation: the Google Mobile Ads SDK keeps the buffer loaded,
+  replaces shown/expired ads and retries failed requests itself. The public contract
+  (`gather_consent`, `show_privacy_options`, `preload_interstitial`, `show_interstitial`,
+  `close`, `interstitial_id`, `USE_TEST_IDS`, 60 s global cooldown) is unchanged.
+- `show_interstitial()` still enforces every gate (mobile, shutdown, UMP consent, cooldown),
+  checks `get_available_count()` first, returns False without consuming the cooldown when the
+  buffer is empty, stamps the cooldown only after `show()` succeeds, and logs
+  `AdErrorEvent.message/code/domain` (plus `response_id`/`adapter` on load). Keep-alive uses
+  `page.services`; `close()` releases the preloader and is idempotent.
+
+### Maigret 0.6.8
+
+- Release notes: over 31,000 live sites (up from 10,335), eight new engines (MyBB, Discuz!,
+  PeerTube, Misskey, DLE, Chevereto, Invision Community, SMF), upstream false-positive fixes
+  (0.17% measured on random usernames), `--confidence` levels, optional `maigret[pdf]`
+  extra (11 fewer packages in a clean install), `curl-cffi` held `>=0.16,<0.17.1`.
+- Measured bundled DB in the installed wheel: 32,109 raw sites; `ranked_sites_dict` gives
+  31,073 username sites with adult enabled, 30,767 with `porn` excluded (app default), and
+  32,085 when disabled sites are included.
+- `MaigretCheckResult.confidence` is set by `checking.get_confidence()` for CLAIMED results:
+  high = extracted profile data or profile+absence markers; medium = profile marker or page
+  naming the user with no marker; low = status/redirect/absence-only, similar-name search, or
+  error-status page. `SiteResult.confidence` carries it into cards (HIGH/MEDIUM/LOW chip,
+  color only, tooltip), profile dossier scan metadata, history snapshots/cache restore, and
+  Markdown/HTML/PDF/JSON/CSV/XMind exports. No filtering or suppression logic was added;
+  Maigret remains unpatched.
+- **Bundled Database fix:** previously `_resolve_local_db()` preferred an old
+  `synced_data.json` (local copy: 16,606 raw sites) even when Settings said Bundled Database,
+  making the toggle effectively dead. Now ON (default) always loads the database packaged
+  with the installed Maigret release (existing Android zip-aware extraction copy still
+  applies, keyed by content hash); OFF uses `synced_data.json` if present, otherwise falls
+  back to bundled. A verified `update_database()` (SHA-256 checked, atomic write) sets
+  `state.use_local_db = False`, reloads force, and `AppController.update_database()` persists
+  `STORAGE_LOCAL_DB="false"`.
+- Clean install kept (no `maigret[pdf]`); app reports remain on its separate `reportlab`.
+
+### Windows packaging and signing (Flet 1.2.3)
+
+- Flet's current Windows guide confirms `flet build windows` leaves a self-contained folder,
+  recommends Inno Setup (6.6+), and documents that **Flet does not sign Windows apps, create
+  MSI/MSIX installers, or provide built-in Windows signing**. A self-signed cert does not
+  remove SmartScreen; a CA certificate (hardware token or cloud signing) with `signtool` is
+  required, and SmartScreen reputation still applies (EV certs no longer skip it). Microsoft
+  Store MSIX is the only Flet-described path that avoids a user-supplied cert. The repo
+  stays on unsigned Inno Setup per owner decision.
+- Official installer script pattern adopted: extract `ProductName` and `ProductVersion` from
+  the built exe via `GetStringFileInfo`, strip `+build` for `AppVersion`, set
+  `VersionInfoVersion` from `GetVersionNumbersString`, plus explicit VersionInfo fields,
+  upgrade cleanup (`InstallDelete` + `IsUpgrade`), `SafeAppName`, `NextButtonClick` non-empty
+  folder guard, `WizardStyle=modern dynamic`, `DisableProgramGroupPage=yes`, standard
+  `{cm:...}` messages and a post-install `[Run]` entry. Kept the existing AppId GUID,
+  `OutputBaseFilename=Sherlock_Setup`, Start-menu group path (in-place upgrade stability),
+  per-user install (`PrivilegesRequired=lowest`, with override dialog), and
+  `AppPublisher=Kiri` (because the exe CompanyName is Flet's default `Your Company` — see
+  next point). `SetupIconFile` now points at Flet's own generated
+  `build\flutter\windows\runner\resources\app_icon.ico`, so the workflow's manual Pillow
+  `.ico` step was removed. GitHub's Windows runner ships Inno Setup 6.7.1 with `iscc` on
+  `PATH` (Chocolatey registers the shim).
+- **Company deliberately not added:** Flet's build template default is
+  `company_name = "Your Company"` and Windows stores app data under
+  `%APPDATA%\<company>\<product>`; setting `[tool.flet].company` now would move existing
+  users' storage. `copyright = "Copyright (C) 2026 Kiri"` was added (metadata only; does not
+  affect the storage path). `[tool.flet.linux] categories` was added for the Linux desktop
+  entry. Android CI moved from JDK 17 to **JDK 21** (Flet 1.2 / AGP 9.3 requirement).
+
+### Release metadata
+
+- Version **2.6.0 / build 18** in `pyproject.toml`, `core.constants`, and changelog;
+  `version.json` intentionally stays at 2.5.1/build 17 until Play Store approval (repo
+  policy, guarded by `test_version_json_matches_or_trails_the_app`). README/release copy uses
+  the 32,000+ figure (32,109 raw DB entries); the app itself always shows the exact live
+  count for the active scope.
+- Native unit ID is the production ID confirmed by the owner; CI fails a tagged release if it
+  is empty or a Google test ID.
+- Deferred until after Play Store approval: `version.json` publish and the awesome-flutter
+  PR updating the listed site count/changelog to 32k+.

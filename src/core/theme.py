@@ -239,7 +239,7 @@ class AppStyles:
 class AppTheme:
     @staticmethod
     def _input_theme() -> ft.InputDecorationTheme:
-        """One decoration for every TextField/Dropdown (Flet 1.1 theme API)."""
+        """One decoration for every TextField/Dropdown (Flet 1.2 theme API)."""
         return ft.InputDecorationTheme(
             border={
                 ft.ControlState.DEFAULT: ft.OutlineInputBorder(

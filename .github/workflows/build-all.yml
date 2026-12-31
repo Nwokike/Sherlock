@@ -138,6 +138,15 @@ jobs:
             echo "::error::AdService USE_TEST_IDS is enabled. Turn it off before tagging a release."
             exit 1
           fi
+          # A tagged release needs a production Native unit ID. Branch builds
+          # may leave it empty (native ads render zero-size until configured).
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            NATIVE_ID=$(sed -n 's/^AD_NATIVE_UNIT_ID = "\(.*\)"/\1/p' src/core/constants.py)
+            if [ -z "$NATIVE_ID" ] || echo "$NATIVE_ID" | grep -q "3940256099942544"; then
+              echo "::error::Tagged release requires a production AD_NATIVE_UNIT_ID in src/core/constants.py."
+              exit 1
+            fi
+          fi
       - name: Lint (ruff)
         run: uv run ruff check . --statistics
       - name: Tests (offline only — live-network tests are marked 'live')
@@ -208,7 +217,7 @@ jobs:
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
       - name: Decode Keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -258,7 +267,7 @@ jobs:
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
       - name: Decode Keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -299,52 +308,112 @@ jobs:
       - name: Size report
         if: always()
         shell: bash
-        run: du -sh build/windows 2>/dev/null || true; ls -l build/windows/sherlock.exe 2>/dev/null || true
-
-      - name: Generate Icon for Installer
-        run: |
-          uv pip install pillow
-          uv run python -c "from PIL import Image; Image.open('src/assets/icon.png').save('src/assets/icon.ico', format='ICO', sizes=[(256, 256)])"
+        run: du -sh build/windows 2>/dev/null || true; ls -l build/windows/sherlock.exe 2>/dev/null || true; ls -l build/flutter/windows/runner/resources/app_icon.ico 2>/dev/null || true
 
       - name: Build Windows Installer (Inno Setup)
         run: |
-          $IssContent = @"
+          $IssContent = @'
+          #define AppExe "sherlock.exe"
+          #define BuildDir "build\windows"
+          #define AppExePath AddBackslash(SourcePath) + BuildDir + "\" + AppExe
+          #if !FileExists(AppExePath)
+            #error AppExe is not in BuildDir: run "flet build windows" first, or fix the values above.
+          #endif
+          #define AppName GetStringFileInfo(AppExePath, "ProductName")
+          #define FullVersion GetStringFileInfo(AppExePath, "ProductVersion")
+          #define AppVersion Copy(FullVersion, 1, Pos("+", FullVersion + "+") - 1)
+
           [Setup]
           AppId={{00B37D31-0BA4-4DAD-88C1-2F53F1154BBE}}
-          AppName=Sherlock
-          AppVersion=${{ env.BUILD_VERSION }}
+          AppName={#AppName}
+          AppVersion={#AppVersion}
           AppPublisher=Kiri
           AppPublisherURL=https://kiri.ng
           AppSupportURL=https://kiri.ng/support
           AppUpdatesURL=https://kiri.ng/updates
           AppCopyright=Copyright (C) 2026 Kiri
-          DefaultDirName={autopf}\Sherlock
+          VersionInfoCompany=Kiri
+          VersionInfoDescription={#AppName}
+          VersionInfoProductName={#AppName}
+          VersionInfoProductVersion={#AppVersion}
+          VersionInfoVersion={#GetVersionNumbersString(AppExePath)}
+          UninstallDisplayName={#AppName}
+          DefaultDirName={autopf}\{code:SafeAppName}
           DefaultGroupName=Sherlock
-          OutputDir=.\build\installer
+          DisableProgramGroupPage=yes
+          OutputDir=build\installer
           OutputBaseFilename=Sherlock_Setup
           Compression=lzma2
           SolidCompression=yes
-          WizardStyle=modern
-          ArchitecturesAllowed=x64
-          ArchitecturesInstallIn64BitMode=x64
+          WizardStyle=modern dynamic
+          ArchitecturesAllowed=x64compatible
+          ArchitecturesInstallIn64BitMode=x64compatible
           PrivilegesRequired=lowest
-          SetupIconFile=.\src\assets\icon.ico
-          UninstallDisplayIcon={app}\sherlock.exe
+          PrivilegesRequiredOverridesAllowed=dialog
+          SetupIconFile=build\flutter\windows\runner\resources\app_icon.ico
+          UninstallDisplayIcon={app}\{#AppExe}
           CloseApplications=yes
           AppMutex=Sherlock_Mutex
 
+          [InstallDelete]
+          Type: filesandordirs; Name: "{app}\app"; Check: IsUpgrade
+          Type: filesandordirs; Name: "{app}\data"; Check: IsUpgrade
+          Type: filesandordirs; Name: "{app}\DLLs"; Check: IsUpgrade
+          Type: filesandordirs; Name: "{app}\Lib"; Check: IsUpgrade
+          Type: filesandordirs; Name: "{app}\site-packages"; Check: IsUpgrade
+          Type: files; Name: "{app}\*.dll"; Check: IsUpgrade
+
           [Files]
-          Source: "build\windows\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+          Source: "{#BuildDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
           [Icons]
-          Name: "{group}\Sherlock"; Filename: "{app}\sherlock.exe"
-          Name: "{autodesktop}\Sherlock"; Filename: "{app}\sherlock.exe"; Tasks: desktopicon
+          Name: "{group}\{code:SafeAppName}"; Filename: "{app}\{#AppExe}"
+          Name: "{autodesktop}\{code:SafeAppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
           [Tasks]
-          Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional icons:"; Flags: unchecked
-          "@
+          Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
+          [Run]
+          Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+
+          [Code]
+          function SafeAppName(Param: String): String;
+          var
+            I: Integer;
+          begin
+            Result := '{#StringChange(AppName, "'", "''")}';
+            for I := Length(Result) downto 1 do
+              if Pos(Result[I], '\/:*?"<>|') > 0 then
+                Delete(Result, I, 1);
+          end;
+
+          function IsUpgrade: Boolean;
+          begin
+            Result := CompareText(RemoveBackslash(WizardForm.PrevAppDir), RemoveBackslash(WizardDirValue)) = 0;
+          end;
+
+          function NextButtonClick(CurPageID: Integer): Boolean;
+          var
+            Rec: TFindRec;
+          begin
+            Result := True;
+            if (CurPageID = wpSelectDir) and not IsUpgrade and FindFirst(AddBackslash(WizardDirValue) + '*', Rec) then
+            try
+              repeat
+                if (Rec.Name <> '.') and (Rec.Name <> '..') then
+                begin
+                  SuppressibleMsgBox(WizardDirValue + ' already contains files. Choose an empty or new folder.', mbError, MB_OK, IDOK);
+                  Result := False;
+                  Break;
+                end;
+              until not FindNext(Rec);
+            finally
+              FindClose(Rec);
+            end;
+          end;
+          '@
           Set-Content -Path "installer.iss" -Value $IssContent -Encoding UTF8
-          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
+          iscc installer.iss
 
       - name: Upload directly to GitHub Release
         if: github.event_name != 'pull_request'

@@ -1,7 +1,7 @@
 """The brand SVG as bytes for `ft.Image`.
 
-Flet 1.1's desktop client loads a local SVG path through the *network* loader
-(`file://` has no host) and fails with "No host specified in URI". Passing the
+The desktop client's SVG path loader can use the *network* loader
+(`file://` has no host) and fail with "No host specified in URI". Passing the
 SVG bytes keeps the artwork crisp and tintable (`color` + `SRC_IN`) exactly as
 in Proot/Asase/KTV, without the path loader.
 """

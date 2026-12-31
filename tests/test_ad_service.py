@@ -1,11 +1,11 @@
 """AdService behavior tests — honest outcomes, no silent failures.
 
 Desktop-platform gates are exercised with a fake non-mobile page; the
-mobile-only paths are exercised with a fake mobile page (flet_ads is
-installed, and constructing its service objects outside a real Flet
-session is safe: Service.init() silently skips registration when no page
-context is active). The goal is that every gate LOGS and returns a
-truthful, actionable outcome instead of swallowing.
+mobile-only paths are exercised with a fake mobile page and a fake
+``fta.AdPreloader`` (constructing real flet_ads services outside a real Flet
+session is safe — Service.init() skips registration without a page context —
+but the native preloader methods need a client). The goal is that every gate
+LOGS and returns a truthful, actionable outcome instead of swallowing.
 """
 
 from __future__ import annotations
@@ -21,15 +21,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import flet_ads as fta
 
+import services.ad_service as ad_service_module
 from services.ad_service import AdService
 
 
 @pytest.fixture(autouse=True)
-def _reset_interstitial_cooldown():
+def _reset_ads_state():
     AdService._last_interstitial_at = None
+    _FakePreloader.instances.clear()
     yield
     AdService._last_interstitial_at = None
-
+    _FakePreloader.instances.clear()
 
 
 class _Platform:
@@ -44,6 +46,30 @@ class _FakePage:
     def __init__(self, mobile: bool = False):
         self.platform = _Platform(mobile)
         self.services: list = []
+
+
+class _FakePreloader:
+    """Stands in for flet_ads.AdPreloader in tests."""
+
+    instances: list[_FakePreloader] = []
+
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+        self.available: int = 1
+        self.available_error: Exception | None = None
+        self.show_error: Exception | None = None
+        self.shown = 0
+        type(self).instances.append(self)
+
+    async def get_available_count(self) -> int:
+        if self.available_error is not None:
+            raise self.available_error
+        return self.available
+
+    async def show(self) -> None:
+        if self.show_error is not None:
+            raise self.show_error
+        self.shown += 1
 
 
 def _run(coro):
@@ -78,7 +104,7 @@ def test_preload_interstitial_desktop_skips_with_log(caplog):
     ad_service = _desktop_service()
     with caplog.at_level(logging.DEBUG):
         _run(ad_service.preload_interstitial())
-    assert ad_service.interstitial is None
+    assert ad_service.preloader is None
     assert any("preload skipped" in r.message for r in caplog.records)
 
 
@@ -97,56 +123,128 @@ def test_close_is_idempotent():
     _run(ad_service.close())  # must not raise
 
 
-def test_desktop_banner_ad_is_zero_sized():
-    from components.banner_ad import build_banner_ad
-
-    ctrl = build_banner_ad(_FakePage(mobile=False))
-    assert getattr(ctrl, "width", None) == 0
-    assert getattr(ctrl, "height", None) == 0
+# ── Mobile AdPreloader regression tests (keep-alive is the 7c4aa43 bug class) ──
 
 
-# ── Mobile-path regression tests (keep-alive is the 7c4aa43 bug class) ──
-
-
-def test_mobile_preload_keeps_service_alive():
+def test_mobile_preload_starts_keep_alive_preloader(monkeypatch):
+    monkeypatch.setattr(fta, "AdPreloader", _FakePreloader)
     ad_service = _mobile_service()
     _run(ad_service.preload_interstitial())
-    assert ad_service.interstitial is not None
-    assert ad_service.interstitial in ad_service.page.services
+    assert ad_service.preloader is not None
+    assert ad_service.preloader in ad_service.page.services
+    kwargs = ad_service.preloader.kwargs
+    assert kwargs["unit_id"] == ad_service.interstitial_id
+    assert kwargs["ad_format"] == fta.PreloadAdFormat.INTERSTITIAL
+    assert kwargs["buffer_size"] == AdService.PRELOAD_BUFFER_SIZE
+    assert callable(kwargs["on_load"])
+    assert callable(kwargs["on_error"])
+    assert callable(kwargs["on_close"])
+    assert callable(kwargs["on_exhausted"])
+    # Idempotent: a second preload does not spawn a second preloader.
+    _run(ad_service.preload_interstitial())
+    assert len(_FakePreloader.instances) == 1
 
 
-def test_mobile_show_with_stale_preloaded_ad_returns_false_and_restocks(caplog):
+def test_test_ids_switch_selects_google_test_unit(monkeypatch):
+    monkeypatch.setattr(fta, "AdPreloader", _FakePreloader)
+    ad_service = _mobile_service()
+    monkeypatch.setattr(AdService, "USE_TEST_IDS", True)
+    _run(ad_service.preload_interstitial())
+    assert (
+        ad_service.preloader.kwargs["unit_id"] == AdService.INTERSTITIAL_ID_ANDROID_TEST
+    )
+
+
+def test_preload_constructor_failure_is_logged_and_stays_none(monkeypatch, caplog):
+    def _boom(**kwargs):
+        raise RuntimeError("sdk missing")
+
+    monkeypatch.setattr(fta, "AdPreloader", _boom)
+    ad_service = _mobile_service()
+    with caplog.at_level(logging.WARNING):
+        _run(ad_service.preload_interstitial())
+    assert ad_service.preloader is None
+    assert any("failed to construct AdPreloader" in r.message for r in caplog.records)
+
+
+def test_preload_skips_when_flet_ads_unavailable(monkeypatch, caplog):
+    monkeypatch.setattr(ad_service_module, "_HAS_ADS", False)
+    ad_service = _mobile_service()
+    with caplog.at_level(logging.DEBUG):
+        _run(ad_service.preload_interstitial())
+    assert ad_service.preloader is None
+    assert any("preload skipped" in r.message for r in caplog.records)
+
+
+def test_show_interstitial_with_ready_ad_shows_and_stamps_cooldown(monkeypatch):
+    monkeypatch.setattr(fta, "AdPreloader", _FakePreloader)
     ad_service = _mobile_service()
     _run(ad_service.preload_interstitial())
-    stale = ad_service.interstitial
-    # Simulate a spent/stale ad whose native show() always fails.
-    stale.show = _fail  # type: ignore[method-assign]
+    shown = _run(ad_service.show_interstitial())
+    assert shown is True
+    assert ad_service.preloader.shown == 1
+    assert AdService._last_interstitial_at is not None
+
+
+def test_show_interstitial_with_empty_buffer_returns_false_without_cooldown(
+    monkeypatch, caplog
+):
+    monkeypatch.setattr(fta, "AdPreloader", _FakePreloader)
+    ad_service = _mobile_service()
+    _run(ad_service.preload_interstitial())
+    ad_service.preloader.available = 0
+    with caplog.at_level(logging.DEBUG):
+        shown = _run(ad_service.show_interstitial())
+    assert shown is False
+    assert ad_service.preloader.shown == 0
+    assert AdService._last_interstitial_at is None
+    assert any("no ad ready yet" in r.message for r in caplog.records)
+
+
+def test_show_interstitial_auto_starts_preloader_when_missing(monkeypatch):
+    monkeypatch.setattr(fta, "AdPreloader", _FakePreloader)
+    ad_service = _mobile_service()
+    shown = _run(ad_service.show_interstitial())
+    assert shown is True
+    assert ad_service.preloader is not None
+    assert ad_service.preloader.kwargs["ad_format"] == fta.PreloadAdFormat.INTERSTITIAL
+
+
+def test_show_interstitial_failure_is_logged_and_does_not_consume_cooldown(
+    monkeypatch, caplog
+):
+    monkeypatch.setattr(fta, "AdPreloader", _FakePreloader)
+    ad_service = _mobile_service()
+    _run(ad_service.preload_interstitial())
+    ad_service.preloader.show_error = RuntimeError("stale ad")
     with caplog.at_level(logging.WARNING):
         shown = _run(ad_service.show_interstitial())
     assert shown is False
+    assert AdService._last_interstitial_at is None
     assert any("show failed" in r.message for r in caplog.records)
-    # Restocked exactly one replacement, and it is keep-alive registered.
-    assert ad_service.interstitial is not None
-    assert ad_service.interstitial is not stale
-    assert ad_service.interstitial in ad_service.page.services
 
 
-def test_mobile_show_without_preload_queues_fresh_instance(caplog):
+def test_show_interstitial_count_error_is_logged(monkeypatch, caplog):
+    monkeypatch.setattr(fta, "AdPreloader", _FakePreloader)
     ad_service = _mobile_service()
-    with caplog.at_level(logging.DEBUG):
+    _run(ad_service.preload_interstitial())
+    ad_service.preloader.available_error = RuntimeError("bridge down")
+    with caplog.at_level(logging.WARNING):
         shown = _run(ad_service.show_interstitial())
-    assert shown is True
-    assert ad_service._shown_interstitial is not None
-    assert ad_service._shown_interstitial in ad_service.page.services
-    assert any("fresh interstitial queued" in r.message for r in caplog.records)
+    assert shown is False
+    assert AdService._last_interstitial_at is None
+    assert any("availability check failed" in r.message for r in caplog.records)
 
 
-def test_mobile_interstitial_has_a_global_cooldown():
+def test_mobile_interstitial_has_a_global_cooldown(monkeypatch):
     import time
 
+    monkeypatch.setattr(fta, "AdPreloader", _FakePreloader)
     ad_service = _mobile_service()
+    _run(ad_service.preload_interstitial())
     AdService._last_interstitial_at = time.monotonic()
     assert _run(ad_service.show_interstitial()) is False
+    assert ad_service.preloader.shown == 0
 
 
 def test_cooldown_survives_a_new_page_service():
@@ -160,33 +258,6 @@ def test_cooldown_survives_a_new_page_service():
     assert _run(second.show_interstitial()) is False
 
 
-def test_show_interstitial_after_close_does_not_build_an_ad():
-    ad_service = _mobile_service()
-    _run(ad_service.close())
-    assert _run(ad_service.show_interstitial()) is False
-    assert ad_service._shown_interstitial is None
-
-
-def test_failed_fresh_load_does_not_consume_the_cooldown(monkeypatch):
-    class _FakeAd:
-        def __init__(self, **kwargs):
-            self.kwargs = kwargs
-
-    monkeypatch.setattr(fta, "InterstitialAd", _FakeAd)
-    ad_service = _mobile_service()
-    assert _run(ad_service.show_interstitial()) is True
-    ad = ad_service._shown_interstitial
-    assert ad_service._fresh_pending is True
-
-    class _Error:
-        data = "no fill"
-
-    ad.kwargs["on_error"](_Error())
-    assert AdService._last_interstitial_at is None
-    assert ad_service._fresh_pending is False
-    assert ad_service._shown_interstitial is None
-
-
 def test_show_interstitial_respects_the_consent_gate(caplog):
     ad_service = _mobile_service()
     ad_service._can_request_ads = False
@@ -195,17 +266,92 @@ def test_show_interstitial_respects_the_consent_gate(caplog):
     assert any("consent gate closed" in r.message for r in caplog.records)
 
 
-def test_handle_close_releases_shown_ad_keep_alive():
+def test_preload_respects_the_consent_gate(caplog):
     ad_service = _mobile_service()
-    _run(ad_service.show_interstitial())
-    shown = ad_service._shown_interstitial
-    _run(ad_service._handle_close(None))
-    assert ad_service._shown_interstitial is None
-    assert shown not in ad_service.page.services
+    ad_service._can_request_ads = False
+    with caplog.at_level(logging.DEBUG):
+        _run(ad_service.preload_interstitial())
+    assert ad_service.preloader is None
+    assert any("consent gate closed" in r.message for r in caplog.records)
 
 
-async def _fail(*args, **kwargs):
-    raise RuntimeError("stale ad")
+def test_show_after_close_does_not_build_a_preloader(monkeypatch):
+    monkeypatch.setattr(fta, "AdPreloader", _FakePreloader)
+    ad_service = _mobile_service()
+    _run(ad_service.close())
+    assert _run(ad_service.show_interstitial()) is False
+    assert ad_service.preloader is None
+    assert _FakePreloader.instances == []
+
+
+def test_close_releases_preloader_keep_alive(monkeypatch):
+    monkeypatch.setattr(fta, "AdPreloader", _FakePreloader)
+    ad_service = _mobile_service()
+    _run(ad_service.preload_interstitial())
+    preloader = ad_service.preloader
+    assert preloader in ad_service.page.services
+    _run(ad_service.close())
+    assert ad_service.preloader is None
+    assert preloader not in ad_service.page.services
+    _run(ad_service.close())  # idempotent
+
+
+# ── Ad event handlers ─────────────────────────────────────────────────────
+
+
+def test_load_error_exhausted_and_close_events_are_logged(monkeypatch, caplog):
+    import time
+
+    monkeypatch.setattr(fta, "AdPreloader", _FakePreloader)
+    ad_service = _mobile_service()
+    _run(ad_service.preload_interstitial())
+    preloader = ad_service.preloader
+    with caplog.at_level(logging.INFO):
+        preloader.kwargs["on_load"](
+            type("E", (), {"response_id": "resp-1", "adapter": "adapter-x"})()
+        )
+        preloader.kwargs["on_error"](
+            type("E", (), {"message": "no fill", "code": 3, "domain": "admob"})()
+        )
+        preloader.kwargs["on_exhausted"](None)
+        before = time.monotonic()
+        _run(preloader.kwargs["on_close"](None))
+    messages = " | ".join(r.message for r in caplog.records)
+    assert "resp-1" in messages and "adapter-x" in messages
+    assert "no fill" in messages and "code=3" in messages and "domain=admob" in messages
+    assert "buffer exhausted" in messages
+    assert "interstitial closed" in messages
+    assert AdService._last_interstitial_at is None
+    assert before <= time.monotonic()
+
+
+def test_close_event_invokes_sync_and_async_callbacks(monkeypatch):
+    monkeypatch.setattr(fta, "AdPreloader", _FakePreloader)
+    ad_service = _mobile_service()
+    calls = []
+    _run(ad_service.preload_interstitial(on_close=lambda: calls.append("sync")))
+    _run(ad_service.preloader.kwargs["on_close"](None))
+    assert calls == ["sync"]
+
+    async def _async_cb():
+        calls.append("async")
+
+    _run(ad_service.preload_interstitial(on_close=_async_cb))
+    _run(ad_service.preloader.kwargs["on_close"](None))
+    assert calls == ["sync", "async"]
+
+
+def test_close_event_callback_failure_is_logged(monkeypatch, caplog):
+    monkeypatch.setattr(fta, "AdPreloader", _FakePreloader)
+    ad_service = _mobile_service()
+
+    def _boom():
+        raise RuntimeError("callback broke")
+
+    _run(ad_service.preload_interstitial(on_close=_boom))
+    with caplog.at_level(logging.WARNING):
+        _run(ad_service.preloader.kwargs["on_close"](None))
+    assert any("on_close callback failed" in r.message for r in caplog.records)
 
 
 # ── Privacy-options outcome branches (the dead Manage button bug class) ──

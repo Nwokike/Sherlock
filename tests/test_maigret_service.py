@@ -48,12 +48,15 @@ def test_query_notify_accumulation():
     claimed_res.context = None
     claimed_res.tags = ["coding"]
     claimed_res.ids_data = None
+    claimed_res.confidence = "high"
 
     notify.update(claimed_res)
     assert progress.checked_sites == 1
     assert len(progress.found) == 1
     assert progress.found[0].site_name == "GitHub"
     assert progress.found[0].status == "Claimed"
+    assert progress.found[0].confidence == "high"
+    assert progress.found[0].extra["confidence"] == "high"
 
     # Mock Available result
     avail_res = MagicMock()
@@ -90,10 +93,12 @@ def test_sherlock_service_load_sites():
         state.scan_depth = "all"
         state.nsfw_enabled = False
         state.ignore_exclusions = False
+        state.custom_manifest = ""
+        state.use_local_db = True
         svc = SherlockService()
         count = await svc.load_sites(force=True)
-        # maigret 0.6.7 ships ~10,300 username-type enabled sites.
-        assert count > 9000
+        # Maigret 0.6.8 ships ~31,000 username-type enabled sites.
+        assert count > 30000
         assert state.sites_total == count
         assert len(state.sites_cache) == count
 

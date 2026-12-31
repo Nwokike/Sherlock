@@ -36,7 +36,9 @@ def _site(name: str = "X", tags=()):
 @pytest.fixture(autouse=True)
 def _restore_engine_state():
     """This module mutates many search settings — restore app defaults."""
+    state.use_local_db = True
     yield
+    state.use_local_db = True
     state.scan_depth = "all"
     state.nsfw_enabled = True
     state.ignore_exclusions = False
@@ -306,6 +308,147 @@ def test_database_update_verifies_hash(monkeypatch, tmp_path):
     assert result["sites"] == 2
     assert (tmp_path / "synced_data.json").read_bytes() == payload
     assert loads == [True]
+    assert state.use_local_db is False
+
+
+def test_controller_database_update_persists_downloaded_choice():
+    from main import AppController
+
+    class Page:
+        pass
+
+    class Storage:
+        def __init__(self):
+            self.writes = []
+
+        async def set(self, key, value):
+            self.writes.append((key, value))
+
+    class Svc:
+        async def update_database(self):
+            return {"updated": True, "sites_total": 5, "sites": 5}
+
+    controller = AppController(Page())
+    controller.sherlock_service = Svc()
+    controller.storage = Storage()
+    controller._show_snack = lambda *a, **k: None
+    controller._controller_methods = SimpleNamespace(refresh_sites=None)
+    result = asyncio.run(controller.update_database())
+    assert result["updated"] is True
+    assert controller.storage.writes == [("sherlock_local_db", "false")]
+
+
+def test_bundled_db_ignores_stale_synced_copy(monkeypatch, tmp_path):
+    import services.storage_service as storage
+
+    bundled = tmp_path / "bundled.json"
+    bundled.write_text("{}", encoding="utf-8")
+    synced = tmp_path / "synced_data.json"
+    synced.write_text("{}", encoding="utf-8")
+    site = _site()
+    paths = []
+
+    class FakeDB:
+        sites = [site]
+
+        def ranked_sites_dict(self, **kwargs):
+            return {"X": site}
+
+    monkeypatch.setattr(ss, "_resolve_local_db", lambda: str(bundled))
+    monkeypatch.setattr(storage, "get_storage_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        cache_service,
+        "try_load_compiled_db",
+        lambda path: paths.append(path) or FakeDB(),
+    )
+    monkeypatch.setattr(cache_service, "save_compiled_db", lambda *_a: None)
+    monkeypatch.setattr(
+        cache_service, "build_sites_indices", lambda _sites: {"by_tag": {}}
+    )
+    monkeypatch.setattr(cache_service, "save_sites_indices", lambda *_a: None)
+    state.use_local_db = True
+    state.custom_manifest = ""
+    state.scan_depth = "all"
+    state.nsfw_enabled = True
+    state.ignore_exclusions = False
+    state.unhealthy_sites = None
+    count = asyncio.run(SherlockService().load_sites(force=True))
+    assert count == 1
+    assert paths == [str(bundled)]
+
+
+def test_synced_db_used_only_when_bundled_toggle_is_off(monkeypatch, tmp_path):
+    import services.storage_service as storage
+
+    bundled = tmp_path / "bundled.json"
+    bundled.write_text("{}", encoding="utf-8")
+    synced = tmp_path / "synced_data.json"
+    synced.write_text("{}", encoding="utf-8")
+    site = _site()
+    paths = []
+
+    class FakeDB:
+        sites = [site]
+
+        def ranked_sites_dict(self, **kwargs):
+            return {"X": site}
+
+    monkeypatch.setattr(ss, "_resolve_local_db", lambda: str(bundled))
+    monkeypatch.setattr(storage, "get_storage_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        cache_service,
+        "try_load_compiled_db",
+        lambda path: paths.append(path) or FakeDB(),
+    )
+    monkeypatch.setattr(cache_service, "save_compiled_db", lambda *_a: None)
+    monkeypatch.setattr(
+        cache_service, "build_sites_indices", lambda _sites: {"by_tag": {}}
+    )
+    monkeypatch.setattr(cache_service, "save_sites_indices", lambda *_a: None)
+    state.use_local_db = False
+    state.custom_manifest = ""
+    state.scan_depth = "all"
+    state.nsfw_enabled = True
+    state.ignore_exclusions = False
+    state.unhealthy_sites = None
+    asyncio.run(SherlockService().load_sites(force=True))
+    assert paths == [str(synced)]
+
+
+def test_bundled_toggle_off_falls_back_when_synced_missing(monkeypatch, tmp_path):
+    import services.storage_service as storage
+
+    bundled = tmp_path / "bundled.json"
+    bundled.write_text("{}", encoding="utf-8")
+    site = _site()
+    paths = []
+
+    class FakeDB:
+        sites = [site]
+
+        def ranked_sites_dict(self, **kwargs):
+            return {"X": site}
+
+    monkeypatch.setattr(ss, "_resolve_local_db", lambda: str(bundled))
+    monkeypatch.setattr(storage, "get_storage_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        cache_service,
+        "try_load_compiled_db",
+        lambda path: paths.append(path) or FakeDB(),
+    )
+    monkeypatch.setattr(cache_service, "save_compiled_db", lambda *_a: None)
+    monkeypatch.setattr(
+        cache_service, "build_sites_indices", lambda _sites: {"by_tag": {}}
+    )
+    monkeypatch.setattr(cache_service, "save_sites_indices", lambda *_a: None)
+    state.use_local_db = False
+    state.custom_manifest = ""
+    state.scan_depth = "all"
+    state.nsfw_enabled = True
+    state.ignore_exclusions = False
+    state.unhealthy_sites = None
+    asyncio.run(SherlockService().load_sites(force=True))
+    assert paths == [str(bundled)]
 
 
 def test_database_update_rejects_bad_hash(monkeypatch, tmp_path):

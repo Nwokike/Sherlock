@@ -527,6 +527,7 @@ def _username_dossier(
     error_hint: str = "",
     context: str | None = None,
     keyword_hit: bool = False,
+    confidence: str = "",
     http_status: str | None = None,
 ) -> None:
     profile_url = (
@@ -569,6 +570,10 @@ def _username_dossier(
         scan["context"] = context
     if keyword_hit:
         scan["keyword_match"] = True
+    confidence_label = str(confidence or "").strip().lower()
+    if confidence_label:
+        metadata.pop("confidence", None)
+        scan["confidence"] = confidence_label.title()
     if scan:
         metadata["scan"] = {**metadata.get("scan", {}), **scan}
     if metadata:
@@ -674,6 +679,7 @@ def show_profile_detail_dialog(
     error_hint: str = "",
     context: str | None = None,
     keyword_hit: bool = False,
+    confidence: str = "",
     http_status: str | None = None,
     on_recheck=None,
     phone_metadata=None,
@@ -729,6 +735,7 @@ def show_profile_detail_dialog(
                 error_hint=error_hint,
                 context=context,
                 keyword_hit=keyword_hit,
+                confidence=confidence,
                 http_status=http_status,
             )
     except Exception:

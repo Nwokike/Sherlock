@@ -15,10 +15,10 @@ import flet as ft
 from flet import Control
 
 from components.app_header import AppHeader
-from components.banner_ad import build_banner_ad
 from components.brand_icon import app_icon_image
 from components.loud_consent import confirm_loud_checks
 from components.multi_select_field import multi_select_field
+from components.native_ad import build_native_ad
 from components.pill_dropdown import pill_dropdown
 from components.section_header import SectionHeader
 from core import tokens
@@ -108,6 +108,24 @@ def _canonical_selection(options: list[str], values) -> list[str]:
         for value in (values or [])
         if str(value).strip()
     ]
+
+
+def _selected_segment(control, default: str) -> str:
+    """Read the selected SegmentedButton value across Flet 1.1/1.2 shapes.
+
+    Flet 1.2 changed ``SegmentedButton.selected`` from a list sent by Python
+    to a client-updated ``set[str]``; indexing ``[0]`` now raises TypeError.
+    """
+    selected = getattr(control, "selected", None)
+    if isinstance(selected, str):
+        return selected or default
+    if selected:
+        try:
+            value = next(iter(selected))
+        except TypeError:
+            return default
+        return str(value) if value is not None else default
+    return default
 
 
 @lru_cache(maxsize=1)
@@ -1097,7 +1115,7 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                 ],
                 selected=[str(getattr(state, "retries", 0))],
                 on_change=lambda e: _on_retries_change(
-                    e.control.selected[0] if e.control.selected else "0"
+                    _selected_segment(e.control, "0")
                 ),
                 show_selected_icon=False,
             ),
@@ -1125,7 +1143,7 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                         ],
                         selected=[getattr(state, "dns_resolver", "threaded")],
                         on_change=lambda e: _on_dns_resolver_change(
-                            e.control.selected[0] if e.control.selected else "threaded"
+                            _selected_segment(e.control, "threaded")
                         ),
                         show_selected_icon=False,
                     ),
@@ -1542,7 +1560,7 @@ def SettingsScreen(banner: Control | None = None) -> Control:
             _setting_row(
                 ft.Icons.FLASH_ON_ROUNDED,
                 "Bundled Database",
-                "Use the bundled database (faster startup)",
+                "Use the database packaged with the installed Maigret release; off uses the downloaded copy",
                 ft.Switch(
                     value=state.use_local_db,
                     on_change=lambda e: _toggle_local_db(e.control.value),
@@ -1963,7 +1981,7 @@ def SettingsScreen(banner: Control | None = None) -> Control:
                     ],
                     selected=[state.enrichment_mode or "full"],
                     on_change=lambda e: _on_enrichment_mode_change(
-                        e.control.selected[0] if e.control.selected else "full"
+                        _selected_segment(e.control, "full")
                     ),
                     show_selected_icon=False,
                 ),
@@ -2464,27 +2482,32 @@ def SettingsScreen(banner: Control | None = None) -> Control:
             ft.Container(height=tokens.SPACE_SM),
             SectionHeader("PREFERENCES"),
             preferences_card,
+            build_native_ad(size="medium"),
             SectionHeader("SCAN PARAMETERS"),
             scan_card,
-            build_banner_ad(),
+            build_native_ad(size="small"),
             SectionHeader("EMAIL INTELLIGENCE"),
             email_card,
+            build_native_ad(size="medium"),
             SectionHeader("PHONE INTELLIGENCE", badge=True),
             phone_card,
+            build_native_ad(size="small"),
             SectionHeader("NETWORK & PROXY"),
             network_card,
+            build_native_ad(size="medium"),
             SectionHeader("ENRICHMENT"),
             enrichment_card,
-            build_banner_ad(),
+            build_native_ad(size="small"),
             SectionHeader("CONNECTION & SPEED"),
             performance_card,
+            build_native_ad(size="medium"),
             SectionHeader("CUSTOM MANIFEST"),
             manifest_card,
             SectionHeader("MAIGRET ENGINE"),
             engine_card,
+            build_native_ad(size="small"),
             SectionHeader("AI ANALYSIS"),
             ai_card,
-            build_banner_ad(),
             SectionHeader("TROUBLESHOOTING & LOGS"),
             logs_card,
             SectionHeader("ABOUT"),

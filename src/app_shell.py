@@ -323,14 +323,102 @@ def _report_enrichments(progress, enrichments) -> dict:
             continue
         data = dict(merged.get(key) or {})
         extra = getattr(result, "extra", None)
-        if isinstance(extra, dict) and extra:
-            data["scan_metadata"] = extra
+        scan_metadata = dict(extra) if isinstance(extra, dict) else {}
+        confidence = str(
+            getattr(result, "confidence", "")
+            or scan_metadata.get("confidence", "")
+            or ""
+        ).strip().lower()
+        if confidence:
+            scan_metadata["confidence"] = confidence.title()
+        if scan_metadata:
+            data["scan_metadata"] = scan_metadata
         ids = getattr(result, "ids_data", None)
         if ids:
             data["extracted_ids"] = ids
         if data:
             merged[key] = data
     return merged
+
+
+def _username_csv_bytes(progress) -> bytes:
+    """CSV export of a username scan, including Maigret confidence."""
+    import csv
+    import io
+
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(
+        [
+            "username",
+            "name",
+            "url_main",
+            "url_user",
+            "exists",
+            "confidence",
+            "http_status",
+            "response_time_s",
+        ]
+    )
+    all_results = progress.found + progress.not_found + progress.errors
+    for r in all_results:
+        writer.writerow(
+            [
+                progress.username,
+                r.site_name,
+                r.url_main,
+                r.url_user or r.url_main,
+                r.status,
+                getattr(r, "confidence", "") or "",
+                r.http_status,
+                f"{r.query_time:.2f}" if r.query_time else "",
+            ]
+        )
+    return output.getvalue().encode("utf-8")
+
+
+def _username_json_bytes(progress) -> bytes:
+    """JSON export of a username scan, including Maigret confidence."""
+    import json
+
+    data = {
+        "username": progress.username,
+        "total_sites": progress.total_sites,
+        "checked_sites": progress.checked_sites,
+        "found": [
+            {
+                "name": r.site_name,
+                "url_main": r.url_main,
+                "url_user": r.url_user,
+                "status": r.status,
+                "confidence": getattr(r, "confidence", "") or "",
+                "http_status": r.http_status,
+                "response_time_s": r.query_time,
+                "tags": getattr(r, "tags", []),
+            }
+            for r in progress.found
+        ],
+        "not_found": [
+            {
+                "name": r.site_name,
+                "url_main": r.url_main,
+                "url_user": r.url_user or r.url_main,
+                "status": r.status,
+            }
+            for r in progress.not_found
+        ],
+        "errors": [
+            {
+                "name": r.site_name,
+                "url_main": r.url_main,
+                "url_user": r.url_user or r.url_main,
+                "status": r.status,
+                "context": getattr(r, "context", None),
+            }
+            for r in progress.errors
+        ],
+    }
+    return json.dumps(data, indent=2).encode("utf-8")
 
 
 def _dashboard_scaffold(body: Control) -> Control:
@@ -1048,79 +1136,10 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                             )
 
                     elif format_type == "csv":
-                        import csv
-                        import io
-
-                        output = io.StringIO()
-                        writer = csv.writer(output)
-                        writer.writerow(
-                            [
-                                "username",
-                                "name",
-                                "url_main",
-                                "url_user",
-                                "exists",
-                                "http_status",
-                                "response_time_s",
-                            ]
-                        )
-                        all_results = (
-                            progress.found + progress.not_found + progress.errors
-                        )
-                        for r in all_results:
-                            writer.writerow(
-                                [
-                                    progress.username,
-                                    r.site_name,
-                                    r.url_main,
-                                    r.url_user or r.url_main,
-                                    r.status,
-                                    r.http_status,
-                                    f"{r.query_time:.2f}" if r.query_time else "",
-                                ]
-                            )
-                        report_bytes = output.getvalue().encode("utf-8")
+                        report_bytes = _username_csv_bytes(progress)
 
                     elif format_type == "json":
-                        import json
-
-                        data = {
-                            "username": progress.username,
-                            "total_sites": progress.total_sites,
-                            "checked_sites": progress.checked_sites,
-                            "found": [
-                                {
-                                    "name": r.site_name,
-                                    "url_main": r.url_main,
-                                    "url_user": r.url_user,
-                                    "status": r.status,
-                                    "http_status": r.http_status,
-                                    "response_time_s": r.query_time,
-                                    "tags": getattr(r, "tags", []),
-                                }
-                                for r in progress.found
-                            ],
-                            "not_found": [
-                                {
-                                    "name": r.site_name,
-                                    "url_main": r.url_main,
-                                    "url_user": r.url_user or r.url_main,
-                                    "status": r.status,
-                                }
-                                for r in progress.not_found
-                            ],
-                            "errors": [
-                                {
-                                    "name": r.site_name,
-                                    "url_main": r.url_main,
-                                    "url_user": r.url_user or r.url_main,
-                                    "status": r.status,
-                                    "context": getattr(r, "context", None),
-                                }
-                                for r in progress.errors
-                            ],
-                        }
-                        report_bytes = json.dumps(data, indent=2).encode("utf-8")
+                        report_bytes = _username_json_bytes(progress)
 
                     elif format_type in ("md", "html"):
                         from services.report_service import (
@@ -1162,10 +1181,11 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
                                 report_bytes,
                             )
                     else:
-                        output = []
-                        for r in progress.found:
-                            if r.url_user:
-                                output.append(f"{r.url_user}\n")
+                        output = [
+                            f"{r.url_user}\n"
+                            for r in progress.found
+                            if r.url_user
+                        ]
                         output.append(f"Total Detected : {len(progress.found)}\n")
                         report_bytes = "".join(output).encode("utf-8")
 
@@ -2026,9 +2046,11 @@ def AppShell() -> Control:
     controller.show_recursive_pivots = _show_recursive_pivots
 
     def _system_back() -> bool:
-        # Flet 1.1.4 delivers Android Back through the root View's
+        # Flet 1.2.3 delivers Android Back through the root View's
         # on_confirm_pop. Consume it for in-app navigation; return False only
         # at the dashboard root so the OS can finish the activity.
+        # Flet 1.2's native dialog-back fix still leaves this handler in
+        # charge of dialog-first precedence inside the in-app shell.
         action = _back_action(
             active_view,
             active_tab,

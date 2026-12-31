@@ -1,6 +1,6 @@
 """One shared instance per Flet service for the whole session.
 
-Flet 1.1 auto-registers a `Service` when it is constructed inside a live page.
+Flet auto-registers a `Service` when it is constructed inside a live page.
 Constructing a new Clipboard/UrlLauncher/Share/Haptic/FilePicker per tap
 registers a new service with the client every time; keeping one instance per
 type avoids that churn and gives callers a stable object to reach.

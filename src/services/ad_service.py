@@ -1,20 +1,24 @@
-"""AdMob service — banner and interstitial ads with UMP consent.
+"""AdMob service — native and interstitial ads with UMP consent.
 
-Registration model (verified against the installed Flet source):
-- ``InterstitialAd`` and ``ConsentManager`` are ``ft.Service`` objects.
-  They self-register with the page's ServiceRegistry at construction time,
-  but ONLY when a page context is active (``Service.init()`` suppresses the
-  ``RuntimeError`` when ``ft.context.page`` is unset). All construction in
-  this module happens inside ``page.run_task`` coroutines or event handlers,
-  both of which carry the page context (``run_task`` sets the context var
-  before ``run_coroutine_threadsafe``, and the Handle created by
+Registration model (verified against the installed Flet 1.2.3 source):
+- ``AdPreloader`` and ``ConsentManager`` are ``ft.Service`` objects. They
+  self-register with the page's ServiceRegistry at construction time, but ONLY
+  when a page context is active (``Service.init()`` suppresses the
+  ``RuntimeError`` when ``ft.context.page`` is unset). All construction in this
+  module happens inside ``page.run_task`` coroutines or event handlers, both of
+  which carry the page context (``run_task`` sets the context var before
+  ``run_coroutine_threadsafe``, and the Handle created by
   ``call_soon_threadsafe`` captures the caller's context — verified
   empirically against Python 3.14).
 - Flet's session runs ``unregister_services()`` after EVERY event and drops
   any service whose refcount fell to <=3. ``page.services.append(...)`` is
   the documented keep-alive (official flet-ads consent example and
   spaninsight both use it), so the app-lifetime ConsentManager and the
-  in-flight interstitials are appended there and removed once spent.
+  AdPreloader are appended there.
+- Interstitials use flet-ads 1.2's ``AdPreloader`` (``PreloadAdFormat.
+  INTERSTITIAL``): the Google Mobile Ads SDK keeps a small buffer of loaded
+  ads, replaces shown/expired ones and retries failed requests by itself. This
+  replaces the old hand-rolled preload/fresh-instance rotation.
 
 No silent failures: every gate, error, and skip reason is logged (project
 policy — we log every error, we never swallow).
@@ -22,7 +26,7 @@ policy — we log every error, we never swallow).
 
 from __future__ import annotations
 
-import asyncio
+import inspect
 import logging
 import time
 from collections.abc import Callable
@@ -40,16 +44,18 @@ except ImportError:
 
 
 class AdService:
-    """Manages AdMob interstitial ads and UMP consent."""
+    """Manages AdMob interstitial ads (via AdPreloader) and UMP consent."""
 
     # Flip to True ONLY for a local diagnostic build: Google's test units are
-    # served to every device, so a filled test banner proves the whole
+    # served to every device, so a filled test ad proves the whole
     # pipeline (build → control → native request) and isolates "no fill" to
     # the production unit / AdMob console side. Never ship with True.
     USE_TEST_IDS = False
 
     INTERSTITIAL_ID_ANDROID_TEST = "ca-app-pub-3940256099942544/1033173712"
     INTERSTITIAL_ID_ANDROID_PROD = "ca-app-pub-5679949845754640/2758003779"
+    # Number of interstitial ads the SDK keeps loaded and ready to show.
+    PRELOAD_BUFFER_SIZE = 2
     # Proot parity: one global cooldown for every major action. Class-level so
     # an activity recreation (new AdService) cannot reset the 60 s window.
     INTERSTITIAL_MIN_INTERVAL_SEC = 60.0
@@ -57,15 +63,12 @@ class AdService:
 
     def __init__(self, page: ft.Page):
         self.page = page
-        self.interstitial = None
-        self._shown_interstitial = None
+        self.preloader = None
         self._on_close: Callable | None = None
         self._can_request_ads: bool = True
         self._consent_manager = None
         self._privacy_options_required: bool | None = None
         self._is_shutting_down: bool = False
-        self._fresh_pending = False
-        self._fresh_queued_at = 0.0
 
     @property
     def interstitial_id(self) -> str:
@@ -164,10 +167,47 @@ class AdService:
             logger.warning("AdService: privacy options form failed to open: %s", e)
             return f"error:{e}"
 
-    # ── Interstitial Ads ──────────────────────────────────────────────────
+    # ── Interstitial Ads (flet-ads AdPreloader) ───────────────────────────
+
+    def _on_load_event(self, e) -> None:
+        logger.info(
+            "AdPreloader: interstitial loaded (response=%s adapter=%s)",
+            getattr(e, "response_id", None),
+            getattr(e, "adapter", None),
+        )
+
+    def _on_error_event(self, e) -> None:
+        logger.warning(
+            "AdPreloader: interstitial load error — message=%s code=%s domain=%s",
+            getattr(e, "message", None) or getattr(e, "data", e),
+            getattr(e, "code", None),
+            getattr(e, "domain", None),
+        )
+
+    async def _on_close_event(self, e) -> None:
+        logger.info("AdPreloader: interstitial closed")
+        callback = self._on_close
+        if not callback:
+            return
+        try:
+            if inspect.iscoroutinefunction(callback):
+                await callback()
+            else:
+                callback()
+        except Exception as exc:
+            logger.warning("AdService: on_close callback failed: %s", exc)
+
+    def _on_exhausted_event(self, e) -> None:
+        logger.info(
+            "AdPreloader: interstitial buffer exhausted — waiting for the SDK to refill"
+        )
 
     async def preload_interstitial(self, on_close: Callable | None = None):
-        """Pre-load an interstitial ad for later display."""
+        """Start the SDK interstitial preloader (idempotent).
+
+        The first ad loads right away; the SDK keeps ``PRELOAD_BUFFER_SIZE``
+        ads buffered and refills/retries on its own.
+        """
         self._on_close = on_close
         if self._is_shutting_down:
             logger.debug("AdService: preload skipped — shutting down")
@@ -178,37 +218,39 @@ class AdService:
         if not self._can_request_ads:
             logger.debug("AdService: preload skipped — consent gate closed")
             return
+        if self.preloader is not None:
+            logger.debug("AdService: interstitial preloader already running")
+            return
         try:
-            ad = fta.InterstitialAd(
+            preloader = fta.AdPreloader(
                 unit_id=self.interstitial_id,
-                on_load=lambda e: logger.info("InterstitialAd loaded"),
-                on_error=lambda e: logger.warning(
-                    "InterstitialAd load error: %s", getattr(e, "data", e)
-                ),
-                on_close=self._handle_close,
+                ad_format=fta.PreloadAdFormat.INTERSTITIAL,
+                buffer_size=self.PRELOAD_BUFFER_SIZE,
+                on_load=self._on_load_event,
+                on_error=self._on_error_event,
+                on_close=self._on_close_event,
+                on_exhausted=self._on_exhausted_event,
             )
         except Exception as exc:
-            logger.warning("AdService: failed to construct InterstitialAd: %s", exc)
+            logger.warning("AdService: failed to construct AdPreloader: %s", exc)
             return
-        self.interstitial = ad
-        if ad not in self.page.services:
-            self.page.services.append(ad)
-        logger.info("AdService: interstitial preloaded (unit=%s)", self.interstitial_id)
-
-    async def _handle_close(self, e):
-        if self._shown_interstitial is not None:
-            _release_service(self.page.services, self._shown_interstitial)
-            self._shown_interstitial = None
-        if self._on_close:
-            if asyncio.iscoroutinefunction(self._on_close):
-                await self._on_close()
-            else:
-                self._on_close()
+        self.preloader = preloader
+        if preloader not in self.page.services:
+            self.page.services.append(preloader)
+        logger.info(
+            "AdService: interstitial preloader started (unit=%s, buffer=%d)",
+            self.interstitial_id,
+            self.PRELOAD_BUFFER_SIZE,
+        )
 
     async def show_interstitial(self) -> bool:
-        """Show an interstitial — preloaded when ready, else a fresh
-        self-loading instance (the same proven pattern as spaninsight's
-        fallback path). Returns True when a show was triggered."""
+        """Show a preloaded interstitial when one is ready. Returns True when a
+        show was triggered.
+
+        The SDK preloader keeps ads buffered; if none is ready yet (for
+        example right after launch) this returns False without consuming the
+        cooldown, and the next major action can show the refilled ad.
+        """
         if not _HAS_ADS or not self._is_mobile():
             logger.debug(
                 "AdService: interstitial skipped — ads unavailable or non-mobile"
@@ -221,9 +263,7 @@ class AdService:
             # Same gate as preload: UMP explicitly said ads may not be
             # requested in this session. A fresh fallback instance must not
             # bypass that consent decision.
-            logger.debug(
-                "AdService: interstitial skipped — consent gate closed"
-            )
+            logger.debug("AdService: interstitial skipped — consent gate closed")
             return False
         last = type(self)._last_interstitial_at
         if last is not None:
@@ -236,96 +276,42 @@ class AdService:
                     self.INTERSTITIAL_MIN_INTERVAL_SEC,
                 )
                 return False
-        if self._fresh_pending:
-            # A fresh ad shows itself asynchronously. Do not queue another
-            # while it is pending; expire the guard if the native load never
-            # reports back.
-            if time.monotonic() - self._fresh_queued_at < 30.0:
-                logger.debug("AdService: fresh interstitial still pending")
-                return False
-            self._fresh_pending = False
-            if self._shown_interstitial is not None:
-                _release_service(self.page.services, self._shown_interstitial)
-                self._shown_interstitial = None
 
-        if self.interstitial is not None:
-            ad_to_show = self.interstitial
-            self.interstitial = None
-            # Strong ref until on_close: without it Flet's service GC can
-            # unregister the ad mid-display (it runs after every UI event).
-            self._shown_interstitial = ad_to_show
-            try:
-                await ad_to_show.show()
-                type(self)._last_interstitial_at = time.monotonic()
-                logger.debug("InterstitialAd shown (preloaded instance)")
-                return True
-            except Exception as e:
-                logger.warning("AdService: preloaded interstitial show failed: %s", e)
-                self._shown_interstitial = None
-                _release_service(self.page.services, ad_to_show)
-                # The finally block restocks the next preloaded ad; don't also
-                # queue a fresh one — one failure must not produce two live
-                # ads (back-to-back interstitials for one search).
-                return False
-            finally:
-                if not self._is_shutting_down:
-                    await self.preload_interstitial(on_close=self._on_close)
-
-        # Fresh self-loading instance — constructed here so the service
-        # registers under the event-handler page context, then shows itself
-        # the moment the native side finishes loading (spaninsight pattern).
-        try:
-            holder: dict = {}
-
-            async def _show(e):
-                try:
-                    await e.control.show()
-                    # Stamp only once the ad actually showed; a failed load
-                    # must not consume the 60 s window.
-                    type(self)._last_interstitial_at = time.monotonic()
-                    logger.debug("InterstitialAd shown (fresh instance)")
-                except Exception as exc:
-                    type(self)._last_interstitial_at = None
-                    logger.warning("Fresh interstitial show failed: %s", exc)
-                finally:
-                    self._fresh_pending = False
-
-            def _load_failed(e):
-                type(self)._last_interstitial_at = None
-                self._fresh_pending = False
-                failed = holder.get("ad")
-                if failed is not None and self._shown_interstitial is failed:
-                    self._shown_interstitial = None
-                    _release_service(self.page.services, failed)
-                logger.warning(
-                    "InterstitialAd load error: %s", getattr(e, "data", e)
-                )
-
-            ad = fta.InterstitialAd(
-                unit_id=self.interstitial_id,
-                on_load=lambda e: self.page.run_task(_show, e),
-                on_error=_load_failed,
-                on_close=self._handle_close,
-            )
-            holder["ad"] = ad
-        except Exception as e:
-            logger.warning("AdService: fresh interstitial construction failed: %s", e)
+        if self.preloader is None:
+            await self.preload_interstitial(self._on_close)
+        preloader = self.preloader
+        if preloader is None:
+            logger.debug("AdService: interstitial skipped — no preloader available")
             return False
-        self._shown_interstitial = ad
-        if ad not in self.page.services:
-            self.page.services.append(ad)
-        self._fresh_pending = True
-        self._fresh_queued_at = time.monotonic()
-        logger.info("AdService: fresh interstitial queued — it will show on load")
+
+        try:
+            available = await preloader.get_available_count()
+        except Exception as exc:
+            logger.warning("AdService: interstitial availability check failed: %s", exc)
+            return False
+        if available <= 0:
+            logger.debug(
+                "AdService: interstitial skipped — no ad ready yet (SDK buffer empty)"
+            )
+            return False
+
+        try:
+            await preloader.show()
+        except Exception as exc:
+            logger.warning("AdService: interstitial show failed: %s", exc)
+            return False
+        type(self)._last_interstitial_at = time.monotonic()
+        logger.debug(
+            "InterstitialAd shown (AdPreloader, %d ready before show)", available
+        )
         return True
 
     async def close(self):
         self._is_shutting_down = True
-        for ad in (self.interstitial, self._shown_interstitial):
-            if ad is not None:
-                _release_service(self.page.services, ad)
-        self.interstitial = None
-        self._shown_interstitial = None
+        preloader = self.preloader
+        if preloader is not None:
+            self.preloader = None
+            _release_service(self.page.services, preloader)
 
 
 def _release_service(services: list, item) -> None:

@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  Three-mode OSINT — hunt usernames across a live 11,000+ network database, emails across every installed UserScanner validator, and phone numbers through offline numbering metadata plus phonsint's silent checks
+  Three-mode OSINT — hunt usernames across a live 32,000+ network database, emails across every installed UserScanner validator, and phone numbers through offline numbering metadata plus phonsint's silent checks
 </p>
 
 <p align="center">
@@ -11,7 +11,7 @@
   <a href="https://github.com/Nwokike/Sherlock/releases/latest"><img src="https://img.shields.io/badge/Download-APK-orange?style=for-the-badge&logo=android&logoColor=white" alt="Download APK" /></a>
   <a href="https://github.com/Nwokike/Sherlock/releases/latest"><img src="https://img.shields.io/badge/Download_Windows-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Windows" /></a>
   <a href="https://github.com/Nwokike/Sherlock/releases/latest"><img src="https://img.shields.io/badge/Download_Linux-FCC624?style=for-the-badge&logo=linux&logoColor=black" alt="Linux" /></a>
-  <img src="https://img.shields.io/badge/Built%20with-Flet%201.1.4-00B0FF?style=for-the-badge&logo=flutter&logoColor=white" alt="Flet" />
+  <img src="https://img.shields.io/badge/Built%20with-Flet%201.2.3-00B0FF?style=for-the-badge&logo=flutter&logoColor=white" alt="Flet" />
   <img src="https://img.shields.io/badge/Python-3.14-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python" />
 </p>
 
@@ -27,6 +27,8 @@
 | 🎩 **Linux (Fedora/RHEL)** | [![Linux RPM](https://img.shields.io/badge/Download_Linux_RPM-E91E63?style=flat-square&logo=redhat&logoColor=white)](https://github.com/Nwokike/Sherlock/releases/latest/download/Sherlock_x86_64.rpm) | Desktop package tailored for Fedora, openSUSE, RHEL & CentOS |
 | 📦 **Linux (Universal Portable)** | [![Linux TAR.GZ](https://img.shields.io/badge/Download_Linux_TAR.GZ-9C27B0?style=flat-square&logo=linux&logoColor=white)](https://github.com/Nwokike/Sherlock/releases/latest/download/Sherlock_linux_x86_64.tar.gz) | Universal standalone portable archive for Arch, Alpine, Steam Deck & all distros |
 
+> **Windows signing note:** Flet does not sign Windows builds or create MSI/MSIX installers. Sherlock's Windows setup is an unsigned Inno Setup installer (Flet's recommended packaging flow), so SmartScreen may show **Windows protected your PC** → **More info** → **Run anyway**. Removing that prompt requires a CA-issued code-signing certificate and signing with `signtool`.
+
 ### Android Architecture Build Splits
 
 | Variant | Download | Notes |
@@ -40,7 +42,7 @@
 
 | Capability | Description |
 | :--- | :--- |
-| **11,000+ Username Networks (live)** | Username OSINT via the Maigret engine — GitHub, Instagram, Discord, Telegram, SoundCloud, and thousands more across international, regional, and specialized networks. The app shows the exact live database count, which grows when you update the database. Recursive search collects discovered IDs into a review sheet so you choose what to scan next instead of rescanning the whole database automatically. |
+| **32,000+ Username Networks (live)** | Username OSINT via the Maigret 0.6.8 engine — GitHub, Instagram, Discord, Telegram, SoundCloud, and thousands more across international, regional, and specialized networks. Claimed profiles show Maigret's confidence label (high / medium / low) alongside the result. The app shows the exact live database count, which grows when you update the database. Recursive search collects discovered IDs into a review sheet so you choose what to scan next instead of rescanning the whole database automatically. |
 | **Email Platforms (UserScanner)** | Email OSINT via `user-scanner` — every installed validator (220 at this release), with masked recovery email + phone hints and honest Unavailable/Rate-Limited separation. Loud checks are opt-in and counted live. |
 | **Phone Intelligence (Beta)** | Offline `phonenumbers` metadata (E.164, region, carrier allocation, timezone, line type) plus every installed `phonsint` validator — social, auth, shopping, and CRM registration checks with masked recovery email, display name, avatar, and regional datacenter hints. |
 | **TLS Profile Email Checks** | curl-cffi profiles (Chrome 150 desktop / Chrome 131 Android / Chrome 120) for UserScanner's impersonation-backed validators; the rest use plain HTTP. |
@@ -62,7 +64,7 @@
     <td width="50%"><img src="screenshots/home_email_search.png" width="100%" alt="Home - Email Search" /></td>
   </tr>
   <tr>
-    <td align="center"><em>Username search across 11,000+ social networks with quick scan options.</em></td>
+    <td align="center"><em>Username search across 32,000+ social networks with quick scan options.</em></td>
     <td align="center"><em>Email lookup across every installed UserScanner validator with optional loud checks.</em></td>
   </tr>
 </table>
@@ -105,7 +107,7 @@
 ## Features
 
 - **Gold-Branded Design System** — Solarized Light (Pure White) and Monokai themes aligned to the bronze-gold detective logo. `ScrollbarTheme` / `ChipTheme` / `TabBarTheme` / `CardTheme` / `PageTransitionsTheme` unified in `AppTheme`.
-- **Three-Mode OSINT (Phone Beta)** — Username (Maigret, live 11,000+ networks), Email (UserScanner), and Phone (phonenumbers + every installed phonsint validator) with a material `SegmentedButton` pill and type-ahead `SearchBar`. Phone and email scopes use the same tappable multi-select pickers; Android Back navigates within the app instead of closing it.
+- **Three-Mode OSINT (Phone Beta)** — Username (Maigret 0.6.8, live 32,000+ networks), Email (UserScanner), and Phone (phonenumbers + every installed phonsint validator) with a material `SegmentedButton` pill and type-ahead `SearchBar`. Phone and email scopes use the same tappable multi-select pickers; Android Back navigates within the app instead of closing it.
 - **Profile Enrichment** — `socid-extractor` post-scan enrichment: avatar guard (`https` only), bio, followers, location, company, verified badge, personal link — Basic/Full modes via `mutate_url` API schemes.
 - **Live Text-Search Filters** — Instantly filter thousands of results as the scanner runs. `ListView(build_controls_on_demand=True)` virtualization + `SelectionArea` long-press. Results sort A–Z by platform.
 - **Tap-to-Open + Share + Haptic** — Tap result → browser; copy/share via `Clipboard` + `Share`; `HapticFeedback` on search/copy/share.
@@ -114,12 +116,13 @@
 - **Breach Intelligence** — Consent-gated Hudson Rock checks for username and email results; the target is only sent after you press Query.
 - **Recursive Results Stay Whole** — Discovered IDs are collected after the primary scan and presented in a review sheet; choose any target to run as its own normal scan, with no hidden full-database rescans or automatic duplicate rows.
 - **Concurrent Username + Email** — The two engines are independent, so a username scan and an email scan can run together; a second scan of the same type is blocked instead of silently cancelling the live one.
-- **Native Android Back** — Flet 1.1.4 `View.can_pop`/`on_confirm_pop`: Back closes an open dialog first, then leaves Results/Sites, then returns Settings/History to the Home tab. It exits only at the Home root instead of closing from every screen.
-- **Full-Database Background Scans (11,000+ live sites)** — A full sweep can take several minutes, so `flet-notifications` keeps it running in the background with a `dataSync` foreground service, live progress, and Cancel. Completion/failure alerts open the same Results; the screen wake lock releases when the app leaves the screen, while a partial CPU wake lock keeps the scan running. A recreated activity reattaches to the live job and the same Results surface.
+- **Native Android Back** — Flet 1.2.3 `View.can_pop`/`on_confirm_pop`: Back closes an open dialog first, then leaves Results/Sites, then returns Settings/History to the Home tab. It exits only at the Home root instead of closing from every screen.
+- **Full-Database Background Scans (32,000+ live sites)** — A full sweep can take 15–30+ minutes depending on network and timeouts, so `flet-notifications` keeps it running in the background with a `dataSync` foreground service, live progress, and Cancel. Completion/failure alerts open the same Results; the screen wake lock releases when the app leaves the screen, while a partial CPU wake lock keeps the scan running. A recreated activity reattaches to the live job and the same Results surface.
+- **Native Ads** — Banner ads are replaced with theme-matched Flet `NativeAd` Medium/Small cards with no glass frames. Scrollable sections alternate Medium/Small (Settings has 8 alternating slots, Home has Medium then Small); pinned bottom slots on Results, Sites, and History use Small. Interstitial ads run on Flet Ads 1.2's `AdPreloader`. The Live Activity Terminal stays ad-free.
 - **AI Analysis Preview** — The export opens a live dialog: spinner while the router works, then a scrollable Markdown report with Save and Copy. AI runs as a process-global job, so the report reopens after an activity recreation.
 - **Chunked Result Lists** — Results and the network picker render 150 rows first and load more on scroll, so a 10k Not Found list never freezes the screen.
 - **History** — `Dismissible` swipe-to-delete rows, `Banner` offline strip, `SearchBar` history typeahead, type-ahead `Chip` filters.
-- **Interstitial Ads** — Shown on every search with background preload rotation; UMP consent form appears automatically in regions that require it.
+- **Interstitial Ads** — Shown on every search through Flet Ads 1.2's `AdPreloader` (the SDK keeps ads buffered and retries on its own); UMP consent form appears automatically in regions that require it.
 - **Custom Database Manifest** — Point the scanner at your own site-database JSON (via Settings) for specialized investigations.
 - **Markdown Release Notes** — `UpdateDialog` renders rich `Markdown(GITHUB_WEB)` changelogs with tappable links.
 - **Export BottomSheet** — Material 3 `BottomSheet` (drag handle, scrollable `ListTile` per format) replaces `AlertDialog`.
@@ -132,13 +135,13 @@
 
 | Layer | Technology | Purpose |
 | :--- | :--- | :--- |
-| **Frontend** | Flet 1.1.4 (Flutter 3.47) on Python 3.14 | Cross-platform UI — `SegmentedButton`, `Chip`, `Banner`, `BottomSheet`, `Dismissible`, `Markdown` + services (`HapticFeedback`, `Share`, `Connectivity`) |
-| **Scan Core** | `maigret 0.6.7` (live 11,000+ sites) + `user-scanner 1.5.2.7` (every installed email validator) + `phonenumbers 9.0.44` / `phonsint 0.1.0` | Username, Email, and Phone OSINT on isolated worker threads with private event loops |
+| **Frontend** | Flet 1.2.3 (Flutter 3.50.4) on Python 3.14 | Cross-platform UI — `SegmentedButton`, `Chip`, `Banner`, `BottomSheet`, `Dismissible`, `Markdown` + services (`HapticFeedback`, `Share`, `Connectivity`) |
+| **Scan Core** | `maigret 0.6.8` (live 32,000+ sites) + `user-scanner 1.5.2.7` (every installed email validator) + `phonenumbers 9.0.44` / `phonsint 0.1.0` | Username, Email, and Phone OSINT on isolated worker threads with private event loops |
 | **Email TLS** | `curl-cffi 0.16.3` (Chrome 150 / Android 131 / 120 profiles) | TLS profile for UserScanner's impersonation-backed checks |
 | **Enrichment** | `socid-extractor 0.1.2` (272 schemes) | Post-scan avatar/bio/metrics via `batch_enrich` (Basic/Full `use_mutations`) |
 | **Reports** | `reportlab` + `xmind` + `networkx` | Gold PDF dossiers, XMind mind maps, identity network analytics |
-| **Ads** | `flet-ads 1.1.4` | `BannerAd 320×50` + `InterstitialAd` (every search, preload rotation) + UMP `ConsentManager` |
-| **Background Jobs** | `flet-notifications 1.1.4` + `ft.Wakelock` | `dataSync` foreground service, LOW silent progress channel, Cancel action, completion/failure alerts, screen wake lock |
+| **Ads** | `flet-ads 1.2.3` | `NativeAd` Medium/Small + `AdPreloader` interstitials (every search, SDK buffer) + UMP `ConsentManager` |
+| **Background Jobs** | `flet-notifications 1.2.3` + `ft.Wakelock` | `dataSync` foreground service, LOW silent progress channel, Cancel action, completion/failure alerts, screen wake lock |
 | **Cache** | 6-layer pickle/JSON/png tiers under `.flet/storage` | Compiled DB (2.88× cold start), avatars, report fingerprints, geo, tag indices, DNS |
 | **Local Database** | `.flet/storage/data` (`storage.json`) | Debounced atomic `JSON` store — settings, theme, selection scope, site-name cache, history |
 
@@ -147,7 +150,7 @@
 ```mermaid
 graph TB
     subgraph SHERLOCK_CLIENT ["📱 SHERLOCK CLIENT (Local-First Dual OSINT App)"]
-        UI["🎨 Flet 1.1.4 Reactive UI (Home | History | Settings | Social Networks)"]
+        UI["🎨 Flet 1.2.3 Reactive UI (Home | History | Settings | Social Networks)"]
         Engine["⚙️ Maigret + UserScanner Engines (isolated worker threads)"]
         Enrich["✨ socid-extractor Enrichment (Basic/Full)"]
         Cache["⚡ 6-Layer On-Device Cache"]
@@ -159,7 +162,7 @@ graph TB
     end
 
     subgraph GLOBAL_RESOURCES ["🌐 EDGE DATABASE & PROVIDERS"]
-        Targets["🎯 11,000+ Social (live) + every installed email validator (HTTPS)"]
+        Targets["🎯 32,000+ Social (live) + every installed email validator (HTTPS)"]
     end
 
     Engine ==>|HTTPS GET/POST| Targets
@@ -178,7 +181,7 @@ To optimize execution speed, tune the sliders in Settings:
 | **Top 1,000** | 1,000 ranked networks | **~1–2 Minutes** | Balanced coverage and speed |
 | **Email (UserScanner)** | Every silent validator (169 of 220 installed at release; opt-in loud checks add the other 51) | **10–30 s** | Use concurrency Slider 4–30; higher = faster but more rate-limits |
 | **Phone (phonsint)** | Every installed phone validator | **10–30 s** | Silent checks; tune timeout/concurrency and scope to categories or modules |
-| **Full Sweep** | Full live database | **4–8 Minutes** | Deep exhaustive OSINT reports and full footprint audits |
+| **Full Sweep** | 32,000+ live networks | **15–30+ Minutes** | Deep exhaustive OSINT reports and full footprint audits; keep the background scan running |
 
 ---
 
@@ -210,8 +213,10 @@ Notes for contributors:
 - Warnings policy: warnings raised by *our* modules are hard errors in pytest;
   third-party warnings print every run. **Nothing is ever ignored**
   (`filterwarnings` in pyproject.toml).
-- CI gates every build: version-consistency, ruff, offline tests, artifact size
-  report, and APK prune verification (`.github/workflows/build-all.yml`).
+- CI gates every build: version-consistency, ruff, offline tests, AdMob ID guard,
+  artifact size report, and APK prune verification (`.github/workflows/build-all.yml`).
+- Android builds require **JDK 21** (Flet 1.2 / AGP 9.3); Windows packaging follows
+  Flet's recommended Inno Setup flow and remains unsigned.
 - `version.json` (in-app update notes) may be held back from the repo until the
   Play Store upload ships — CI prints a NOTICE for that state and only fails on
   drift that would break users.

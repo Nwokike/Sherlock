@@ -303,9 +303,9 @@ class AppState:
         self.enrichments = {}
         self.update_data = None
         self.search_error = None
-        # Heavy caches stay plain dicts. Flet 1.1 deep-wraps every nested
-        # list/dict on observable assignment, which would copy each 10k-row
-        # result snapshot into ObservableDicts. Renders are invalidated
+        # Heavy caches stay plain dicts. Flet's observable deep-wraps every
+        # nested list/dict on observable assignment, which would copy each
+        # 10k-row result snapshot into ObservableDicts. Renders are invalidated
         # explicitly by progress_version / enrichment_version instead.
         object.__setattr__(self, "results_cache", {})
         object.__setattr__(self, "enrichments", {})

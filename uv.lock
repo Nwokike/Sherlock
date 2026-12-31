@@ -488,7 +488,7 @@ async = [
 
 [[package]]
 name = "flet"
-version = "1.1.4"
+version = "1.2.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx", marker = "sys_platform != 'emscripten'" },
@@ -496,26 +496,26 @@ dependencies = [
     { name = "oauthlib", marker = "sys_platform != 'emscripten'" },
     { name = "repath" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/94/00/5b36a428fff1741c6e0fe0d0f468a3693214fa7660ee6d736b4050e6dc3d/flet-1.1.4.tar.gz", hash = "sha256:8d3bd112c32bad3e7688055f9c40b2fb03ae33b0bf7377d7143a8613a8de98b1", size = 633012, upload-time = "2026-11-26T20:42:45.365Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ab/13/2526d9a055b0f7fcafd634cd22a50fd7164e1fa0854cf29ff581d16d553b/flet-1.2.3.tar.gz", hash = "sha256:64ea833ba15aa977ed17360276f61a74142094b1eed75a77f9c3f7e84de7696f", size = 765177, upload-time = "2026-12-30T19:17:20.109Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/2c/df/2c008cbf8a2998c59c7d7e3ed4f2f8f0640ea3a9a9f0eb6a1ac57cca2e71/flet-1.1.4-py3-none-any.whl", hash = "sha256:5b561830fe4170fca52868865f4f4206a0c57340ccdc1e5424bebcff5e7beca0", size = 667579, upload-time = "2026-11-26T20:42:43.992Z" },
+    { url = "https://files.pythonhosted.org/packages/e0/cd/02bb50d8d338469545c1442675021b2ad9b0258caf7a1e49c39dcc1fa353/flet-1.2.3-py3-none-any.whl", hash = "sha256:9a58ab0677a6bd948f5e43f6ab974376febf4ea03925ace841164ef556e69389", size = 745602, upload-time = "2026-12-30T19:17:18.801Z" },
 ]
 
 [[package]]
 name = "flet-ads"
-version = "1.1.4"
+version = "1.2.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "flet" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/8d/80/4cab47473481dfd11189d0430da26546d732515f195f3ae54cc926bd7acd/flet_ads-1.1.4.tar.gz", hash = "sha256:f7f2c8aa7005ada3013cdc6d428feb7f84f930b387c6081263b407b43fac4344", size = 16634, upload-time = "2026-11-26T20:42:58.847Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/3b/47/4a4865cf4a0d736a6b04ca1560281ec7cd2f7e0612ea10749d0fcfe65483/flet_ads-1.2.3.tar.gz", hash = "sha256:991d9247ca0a1697cfbc710f2d5327c48de9f2dfb80f0915c30068e5e6bea420", size = 34478, upload-time = "2026-12-30T19:17:37.103Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/74/9c/fc74023bf2892b9feaf12bc50945ce56c033c842c62895d3ebe0db899f4d/flet_ads-1.1.4-py3-none-any.whl", hash = "sha256:4a782b0a6350d4c2d00eea0ccac05d5373492a28b1f1c2061647175627ffbadd", size = 21526, upload-time = "2026-11-26T20:42:58.101Z" },
+    { url = "https://files.pythonhosted.org/packages/eb/f6/65634acec330409c118bdf67a7d1094448575d63e87ab6b6a70bc3612e89/flet_ads-1.2.3-py3-none-any.whl", hash = "sha256:a9a575ad5c56bd7d53feb6bd9ecc994517ad21a503f24e8b4fd9542b4a9eff6e", size = 48398, upload-time = "2026-12-30T19:17:36.205Z" },
 ]
 
 [[package]]
 name = "flet-cli"
-version = "1.1.4"
+version = "1.2.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "binaryornot" },
@@ -528,48 +528,48 @@ dependencies = [
     { name = "rich" },
     { name = "watchdog" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c6/8c/107a9c9e7e1407ce5dcc3046eca2f829f10be11c736b1bcbf94c7be44daf/flet_cli-1.1.4.tar.gz", hash = "sha256:4c52ea53170429b895d2021443168e913d7555c747b72f0ec629edbd0420cb9e", size = 280326, upload-time = "2026-11-26T20:42:48.292Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/fa/e8/e026402f92dd63abfb60bb5f3a4b7b5c31a19294e2b75675535aa35f7830/flet_cli-1.2.3.tar.gz", hash = "sha256:3210b0ef9abfea642cde5ced80793b01ec3c190e207c548d621512b40265bfd8", size = 324152, upload-time = "2026-12-30T19:17:23.801Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ee/73/6061b9d35539de3f7fb77f7a31a1539324cffe729f1b517ffccbe52fc69e/flet_cli-1.1.4-py3-none-any.whl", hash = "sha256:546c28a6a1cdf58b37cf381e864fcf19047ac0cc1cf3b083b1af8cc967d3cbf3", size = 185178, upload-time = "2026-11-26T20:42:47.113Z" },
+    { url = "https://files.pythonhosted.org/packages/c5/15/221807743e3547b69228ab720cef03ce6f0303267dfb44ac13f750b9bf75/flet_cli-1.2.3-py3-none-any.whl", hash = "sha256:4db238a598184c091587297663485b0e287bab00accbb526775299e8b12ab311", size = 209439, upload-time = "2026-12-30T19:17:22.328Z" },
 ]
 
 [[package]]
 name = "flet-desktop"
-version = "1.1.4"
+version = "1.2.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "flet" },
     { name = "rich" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/58/58/9529faf2728f598f96f6da59897e54cca0f2d988b920caef0cf1d6396dcf/flet_desktop-1.1.4.tar.gz", hash = "sha256:913238e1c726b7bf956f4477c8ac4f9da8f2226232811c600a8f5bb76bbb9b1f", size = 22087, upload-time = "2026-11-26T20:42:50.396Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/35/cd/62d645d64bdd05c337a1c2a6b05bdda6c7f94a10ad0435fa8dd2c0b96676/flet_desktop-1.2.3.tar.gz", hash = "sha256:7d6bcadd7a3e460429acc7d23dec555cb6093439ac1cda84790868ec48f95580", size = 22460, upload-time = "2026-12-30T19:17:26.434Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/85/9c/6a99e84fe15654f3a5f2e653c7b833a17170237789cf671d17330bc18c6a/flet_desktop-1.1.4-py3-none-any.whl", hash = "sha256:d02c45966e5e53a93991f0f3377098fd3454727d28d96fb30dc01e3edaebb59a", size = 19946, upload-time = "2026-11-26T20:42:49.667Z" },
+    { url = "https://files.pythonhosted.org/packages/b8/e8/957ccb46db52e7b7e6fb4c2f8ccfd7dc38eec81910ad44e61c22211d1703/flet_desktop-1.2.3-py3-none-any.whl", hash = "sha256:2a3f1e370be1901ceec42850cd01b4ce528fc75d916ba4cedbbd746a7ed5ded9", size = 20125, upload-time = "2026-12-30T19:17:25.569Z" },
 ]
 
 [[package]]
 name = "flet-notifications"
-version = "1.1.4"
+version = "1.2.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "flet" },
     { name = "tzdata" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/42/27/ddbdcd765cc9468a43f4e4bd82c3fb2b4f46bc785f960b76186c96dac64e/flet_notifications-1.1.4.tar.gz", hash = "sha256:6e8dbc7dabd7b11942a31a088f6ab7e0219759a7fb77e72e3f9b4e81928b2fcf", size = 70289, upload-time = "2026-11-26T20:43:25.042Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/2a/aa/e39f8a4e9c780a5d57ab03f340774b7e3b0d8930bd118c07c04a31a48843/flet_notifications-1.2.3.tar.gz", hash = "sha256:70c9416506869db03888b01581834318b1c7e04ca7f9c8d4dfcc67076a8985e7", size = 70277, upload-time = "2026-12-30T19:18:14.755Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d5/50/e8669e94085d6f94b72b2d4ad449e4a02ee2a0cca67362e34da0cab387d2/flet_notifications-1.1.4-py3-none-any.whl", hash = "sha256:89c5aa4f7059f75456021ca7a995950765e2e9959179a699ceeae6be2a930b51", size = 85859, upload-time = "2026-11-26T20:43:24.209Z" },
+    { url = "https://files.pythonhosted.org/packages/ea/b1/c9ac85bae0e0ef35763f8e9200b63122ca31bbf6bef66656fd23d6062c24/flet_notifications-1.2.3-py3-none-any.whl", hash = "sha256:93c11f54e74b713a128096f36502d10500574156b849d540edee46b69ea38f49", size = 85861, upload-time = "2026-12-30T19:18:13.816Z" },
 ]
 
 [[package]]
 name = "flet-platform-assets"
-version = "1.1.4"
+version = "1.2.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pillow" },
     { name = "resvg-py" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/82/24/38ed83224e061abf72d07691003416ee7dc1e299b3de07def11f2a411cad/flet_platform_assets-1.1.4.tar.gz", hash = "sha256:aa90642e2e28c833ab99d9d3b29d120d8c2afc80b0ca71bb89716b02dcbc07a3", size = 40540, upload-time = "2026-11-26T20:42:52.623Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a6/35/246e28f0a9dc5c49f12038bd1f3b1e80fb07dafab62b72717e9a984d0caf/flet_platform_assets-1.2.3.tar.gz", hash = "sha256:96cbce8c08c8e4dee0b7286352f7d15727b9f8760655725679f0c8a0febe943b", size = 40575, upload-time = "2026-12-30T19:17:29.088Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c2/f2/b97a3a183c750c3dc24bf2b596f3cde9bca0a7eb4f448294e167254d0400/flet_platform_assets-1.1.4-py3-none-any.whl", hash = "sha256:1e530be947d2f0e870bc3bf8780afba600227bbcdc4e34eb2b0012e5fd8af688", size = 28399, upload-time = "2026-11-26T20:42:51.691Z" },
+    { url = "https://files.pythonhosted.org/packages/5b/35/74ac26a49139cdbc45ed1d891b5d20e75c21faa5cfb48addef745759bcec/flet_platform_assets-1.2.3-py3-none-any.whl", hash = "sha256:e0bcdce5901616031021b27cb17e90a29ce67abc580e0df4e22810ed6e87714d", size = 28400, upload-time = "2026-12-30T19:17:28.271Z" },
 ]
 
 [[package]]
@@ -651,19 +651,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/26/5b/fcabf6028144a8723726318b07a32c2f3314acdff6265743cf08a344b18e/hpack-4.2.0.tar.gz", hash = "sha256:0895cfa3b5531fc65fe439c05eb65144f123bf7a394fcaa56aa423548d8e45c0", size = 51300, upload-time = "2026-06-23T18:34:46.667Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/71/b4/4a9fcfb2aef6ba44d9073ecd301443aa00b3dac95de5619f2a7de7ec8a91/hpack-4.2.0-py3-none-any.whl", hash = "sha256:858ac0b02280fa582b5080d68db0899c62a80375e0e5413a74970c5e518b6986", size = 34246, upload-time = "2026-06-23T18:34:45.472Z" },
-]
-
-[[package]]
-name = "html5lib"
-version = "1.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "six" },
-    { name = "webencodings" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/ac/b6/b55c3f49042f1df3dcd422b7f224f939892ee94f22abcf503a9b7339eaf2/html5lib-1.1.tar.gz", hash = "sha256:b2e5b40261e20f354d198eae92afc10d750afb487ed5e50f9c4eaf07c184146f", size = 272215, upload-time = "2020-06-22T23:32:38.834Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/6c/dd/a834df6482147d48e225a49515aabc28974ad5a4ca3215c18a882565b028/html5lib-1.1-py2.py3-none-any.whl", hash = "sha256:0d78f8fde1c230e99fe37986a60526d7049ed4bf8a9fadbad5f00e22e58e041d", size = 112173, upload-time = "2020-06-22T23:32:36.781Z" },
 ]
 
 [[package]]
@@ -880,7 +867,7 @@ wheels = [
 
 [[package]]
 name = "maigret"
-version = "0.6.7"
+version = "0.6.8"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiodns" },
@@ -891,7 +878,6 @@ dependencies = [
     { name = "colorama" },
     { name = "curl-cffi" },
     { name = "flask", extra = ["async"] },
-    { name = "html5lib" },
     { name = "jinja2" },
     { name = "lxml" },
     { name = "markupsafe" },
@@ -901,7 +887,6 @@ dependencies = [
     { name = "pysocks" },
     { name = "python-dateutil" },
     { name = "pyvis" },
-    { name = "reportlab" },
     { name = "requests" },
     { name = "socid-extractor" },
     { name = "soupsieve" },
@@ -909,9 +894,9 @@ dependencies = [
     { name = "xmind" },
     { name = "yarl" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/6a/ff/216a8426fa352b2a76624688f5840ba9050873c7db33db0fcb36a8b4ce76/maigret-0.6.7.tar.gz", hash = "sha256:b1c029f70b44ceed2e4dd7cc48412ff7b208230767640011de543bce8037d5ef", size = 545509, upload-time = "2026-11-21T13:45:35.039Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/9f/bc/6f2a52674ba4242e3a2c799118e041358799d5e38cbc2aa9f84af7ef470e/maigret-0.6.8.tar.gz", hash = "sha256:f59e79bc23b7663cf3c91b82558907cd788ef1ffcfbc48d4846bbb8a5b403bec", size = 1462851, upload-time = "2026-12-31T09:05:44.943Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/21/9d/99d04841c79e7312f5fabca8c1c2658be758103c304fddaf00b4774bc10b/maigret-0.6.7-py3-none-any.whl", hash = "sha256:70ab6801f401b5de81e4b08e0d406e6762fc456e0be38597723d115e23897ff5", size = 548704, upload-time = "2026-11-21T13:45:33.283Z" },
+    { url = "https://files.pythonhosted.org/packages/5b/6a/36dfe8cdcfd3e4c13d892170381ad5d26f203354e765fe4a2c2f89efd03b/maigret-0.6.8-py3-none-any.whl", hash = "sha256:be642d120b48df842f6634b11cf02650c79a3d49642a8c084a80bc6d78cbe3ca", size = 1185214, upload-time = "2026-12-31T09:05:43.107Z" },
 ]
 
 [[package]]
@@ -1731,7 +1716,7 @@ wheels = [
 
 [[package]]
 name = "sherlock"
-version = "2.5.1"
+version = "2.6.0"
 source = { virtual = "." }
 dependencies = [
     { name = "anyio" },
@@ -1764,12 +1749,12 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "anyio", specifier = ">=4.15.1" },
-    { name = "flet", specifier = ">=1.1.4" },
-    { name = "flet-ads", specifier = ">=1.1.4" },
-    { name = "flet-notifications", specifier = ">=1.1.4" },
+    { name = "flet", specifier = ">=1.2.3" },
+    { name = "flet-ads", specifier = ">=1.2.3" },
+    { name = "flet-notifications", specifier = ">=1.2.3" },
     { name = "httpx", extras = ["http2", "socks"], specifier = ">=0.28.1,<0.29" },
     { name = "jinja2", specifier = ">=3.1.6" },
-    { name = "maigret", specifier = ">=0.6.7" },
+    { name = "maigret", specifier = ">=0.6.8" },
     { name = "networkx", specifier = ">=2.8.8" },
     { name = "phonsint", specifier = ">=0.1.0" },
     { name = "pillow", specifier = ">=12.3.0" },
@@ -1783,8 +1768,8 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "flet-cli", specifier = ">=1.1.4,<1.2" },
-    { name = "flet-desktop", specifier = ">=1.1.4,<1.2" },
+    { name = "flet-cli", specifier = ">=1.2.3,<1.3" },
+    { name = "flet-desktop", specifier = ">=1.2.3,<1.3" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "pytest-timeout", specifier = ">=2.4.0" },
     { name = "ruff", specifier = ">=0.17.6" },
@@ -1824,11 +1809,11 @@ wheels = [
 
 [[package]]
 name = "soupsieve"
-version = "2.9.2"
+version = "4.1.6"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/69/99/a6ca3beb3ccacb41fb3321d8a60e5566f9e6467601ef8eba6a17e1b89778/soupsieve-2.9.2.tar.gz", hash = "sha256:4a55d8cf158a9c2e587fa4922f1bbb91d68ac829e2d6f25403a85747c71daf74", size = 122445, upload-time = "2026-08-07T00:57:24.801Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/57/81/cca525e61310a48ce0e1e52e91e6decd9dbdf3c2c349ff650a97fb401378/soupsieve-4.1.6.tar.gz", hash = "sha256:7bf8e1f92ffd3fffa5ed6e6bea5522ffebb7ea54e1d50e53552f3f5973bd6290", size = 206795, upload-time = "2026-12-19T16:47:36.533Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/eb/dc/ad025c1ee131eba60c69f4dd5779b18fcf1e6b21a343e2162a84d5d133c7/soupsieve-2.9.2-py3-none-any.whl", hash = "sha256:8089a26fd974ca7a1f30276d3d8492ab266ab15af581642dfe8aa162e0c1c823", size = 37370, upload-time = "2026-08-07T00:57:23.524Z" },
+    { url = "https://files.pythonhosted.org/packages/68/61/738a07f9d9db838bb0b81d3c99f3e0c812cbff141863174fcd6d5dea5517/soupsieve-4.1.6-py3-none-any.whl", hash = "sha256:85558f511c7d71e6695637939f3ff5997d54100abeca44df0d02903fe9368808", size = 66010, upload-time = "2026-12-19T16:47:35.489Z" },
 ]
 
 [[package]]
@@ -1951,15 +1936,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/3d/7a/f98d4ada7c499565ab0c0fcef28a4e54fafa72b8228a6309803c80493c92/wcwidth-0.8.4.tar.gz", hash = "sha256:2dae09efa25253ae2874188e86d6861af3b1652aef4118cdf3f0bda288a957fb", size = 414609, upload-time = "2026-09-17T23:31:45.287Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/39/cc/9c0adc5861020de426ec71716b6c1bef8d90694b7d6d0a16202cdb1647f5/wcwidth-0.8.4-py3-none-any.whl", hash = "sha256:2097bb1d28a0ba8fe177c2eb607317f9b1627b03f33ebebfd3da670b337a65ba", size = 299474, upload-time = "2026-09-17T23:31:43.816Z" },
-]
-
-[[package]]
-name = "webencodings"
-version = "0.6.1"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/d5/a0/8fd707bcb776a7be556bad06a2ea5fb9bd519df78ef8e26f70ccf0f38bff/webencodings-0.6.1.tar.gz", hash = "sha256:565f9ad031c702dae404e27a099e3e09186a3ab1b9520f06d215502b651fd910", size = 15001, upload-time = "2026-08-15T14:22:57.549Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/77/c6/040cbc72480d789a5f40d63fb484d3106554c4dfa2d2b70ad5022057750f/webencodings-0.6.1-py3-none-any.whl", hash = "sha256:7fab6269c8bf237c657876b52058ccb182e861518d1c695c1a9aaa8c1c105d5b", size = 8745, upload-time = "2026-08-15T14:22:56.31Z" },
 ]
 
 [[package]]

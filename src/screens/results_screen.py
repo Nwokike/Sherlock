@@ -18,7 +18,7 @@ from typing import NamedTuple
 import flet as ft
 from flet import Control
 
-from components.banner_ad import build_banner_ad
+from components.native_ad import build_native_ad
 from components.profile_detail_dialog import show_profile_detail_dialog
 from components.result_card import ResultCard
 from components.stat_card import StatCard
@@ -427,6 +427,7 @@ def ResultsScreen() -> Control:
             error_hint=getattr(r, "error_hint", "") or "",
             context=getattr(r, "context", None),
             keyword_hit=bool(getattr(r, "keyword_hit", False)),
+            confidence=getattr(r, "confidence", "") or "",
             http_status=getattr(r, "http_status", None),
         )
 
@@ -967,6 +968,7 @@ def ResultsScreen() -> Control:
                 protection=tuple(getattr(r, "protection", None) or ()),
                 badge=getattr(r, "badge", "") or "",
                 keyword_hit=bool(getattr(r, "keyword_hit", False)),
+                confidence=getattr(r, "confidence", "") or "",
                 target=getattr(r, "target", "") or "",
                 primary_query=username_view.username or "",
             )
@@ -1283,7 +1285,8 @@ def ResultsScreen() -> Control:
             stats_card,
             filter_box,
             tabs,
-            build_banner_ad(),
+            # Pinned bottom slot (cannot scroll past) — Small native ad.
+            build_native_ad(size="small"),
         ],
         expand=True,
         spacing=0,

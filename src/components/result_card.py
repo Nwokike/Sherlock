@@ -44,7 +44,9 @@ def _status_icon_and_color(status: str) -> tuple[str, str]:
         return ft.Icons.ERROR_OUTLINE_ROUNDED, AppColors.WARNING
 
 
-def _chip(label: str, color: str, bg: str) -> ft.Container:
+def _chip(
+    label: str, color: str, bg: str, tooltip: str | None = None
+) -> ft.Container:
     return ft.Container(
         content=ft.Text(
             label,
@@ -57,6 +59,7 @@ def _chip(label: str, color: str, bg: str) -> ft.Container:
         ),
         border_radius=tokens.RADIUS_SM,
         bgcolor=bg,
+        tooltip=tooltip,
     )
 
 
@@ -84,6 +87,7 @@ def ResultCard(
     protection: list[str] | tuple[str, ...] | None = None,
     badge: str = "",
     keyword_hit: bool = False,
+    confidence: str = "",
     target: str = "",
     primary_query: str = "",
 ) -> Control:
@@ -449,6 +453,34 @@ def ResultCard(
             ft.Colors.with_opacity(tokens.OPACITY_LIGHT, err_chip_color),
         )
 
+    # Maigret 0.6.8 evidence level on claimed matches (high/medium/low).
+    # Shown as-is — never used to hide or suppress a result.
+    confidence_chip: ft.Container | None = None
+    confidence_label = str(confidence or "").strip().lower()
+    if status == "Claimed" and confidence_label:
+        confidence_color = (
+            AppColors.SUCCESS
+            if confidence_label == "high"
+            else (
+                AppColors.PRIMARY
+                if confidence_label == "medium"
+                else (
+                    AppColors.WARNING
+                    if confidence_label == "low"
+                    else ft.Colors.ON_SURFACE_VARIANT
+                )
+            )
+        )
+        confidence_chip = _chip(
+            confidence_label.upper(),
+            confidence_color,
+            ft.Colors.with_opacity(0.1, confidence_color),
+            tooltip=(
+                f"Maigret confidence: {confidence_label} — upstream evidence "
+                "level for this claimed profile"
+            ),
+        )
+
     detail_column = ft.Column(
         controls=[
             ft.Row(
@@ -483,6 +515,7 @@ def ResultCard(
                 leading_control,
                 detail_column,
                 *([error_chip] if error_chip is not None else []),
+                *([confidence_chip] if confidence_chip is not None else []),
                 _chip(chip_label, chip_color, chip_bg),
             ],
             spacing=tokens.SPACE_MD,

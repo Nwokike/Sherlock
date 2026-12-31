@@ -95,10 +95,11 @@ if _MAIGRET_AVAILABLE:
 
 
 def _resolve_local_db() -> str:
-    """Return a real filesystem path to the site database.
+    """Return a real filesystem path to Maigret's bundled site database.
 
-    Prefers user-synced or custom database. Otherwise falls back to the
-    database bundled with maigret. On desktop the package lives in a real
+    This is the database packaged with the installed Maigret release; the
+    user-downloaded copy (``synced_data.json``) is chosen separately when the
+    Bundled Database setting is off. On desktop the package lives in a real
     directory, but on mobile the Flet runtime imports it from inside
     sitepackages.zip — a zip *file*, not a folder — so naively joining
     dirname(__file__) yields a virtual path that open() rejects with
@@ -111,11 +112,6 @@ def _resolve_local_db() -> str:
     import pkgutil
 
     from services.storage_service import get_storage_dir
-
-    synced_path = get_storage_dir() / "synced_data.json"
-    if synced_path.exists():
-        logger.info("Using synced database: %s", synced_path)
-        return str(synced_path)
 
     if maigret is not None and hasattr(maigret, "__file__"):
         bundled = os.path.join(
@@ -168,6 +164,8 @@ class SiteResult:
     protection: list[str] = field(default_factory=list)
     badge: str = ""  # "bot" | "dead" | "rate" | "error" | ""
     keyword_hit: bool = False
+    # Maigret 0.6.8 confidence label for a claimed result: high/medium/low.
+    confidence: str = ""
     # Full JSON-safe snapshot of every upstream fact for this check (site
     # metadata + result fields the typed columns don't carry). Rendered by
     # the dynamic dossier via core.fields.
@@ -387,6 +385,7 @@ class _MaigretQueryNotify:
         )
         kw_status = getattr(result, "keyword_match_status", None)
         keyword_hit = getattr(kw_status, "name", "") == "KEYWORD_FOUND"
+        confidence = str(getattr(result, "confidence", "") or "").strip().lower()
         badge = classify_error(error_type, protection)
         target = self.target or (
             getattr(self.progress, "username", "") if self.progress else ""
@@ -416,6 +415,8 @@ class _MaigretQueryNotify:
             extra["keywords"] = keywords
         if kw_status is not None:
             extra["keyword_match_status"] = getattr(kw_status, "name", str(kw_status))
+        if confidence:
+            extra["confidence"] = confidence
         if err is not None:
             extra["error"] = {
                 "type": getattr(err, "type", None),
@@ -442,6 +443,7 @@ class _MaigretQueryNotify:
             protection=protection,
             badge=badge,
             keyword_hit=keyword_hit,
+            confidence=confidence,
             extra={key: value for key, value in extra.items() if value is not None},
             target=target,
         )
@@ -926,6 +928,8 @@ class SherlockService:
                 path_arg = state.custom_manifest.strip()
                 logger.info("Using custom manifest database: %s", path_arg)
             elif state.use_local_db:
+                # Bundled Database ON → the database packaged with this
+                # Maigret release, never an older downloaded copy.
                 path_arg = _resolve_local_db()
             else:
                 synced_path = get_storage_dir() / "synced_data.json"
@@ -933,6 +937,9 @@ class SherlockService:
                     path_arg = str(synced_path)
                     logger.info("Using synced database: %s", path_arg)
                 else:
+                    logger.info(
+                        "No synced database present — falling back to bundled database"
+                    )
                     path_arg = _resolve_local_db()
 
             def _load_db():
@@ -953,8 +960,8 @@ class SherlockService:
             # Build sites dict according to NSFW & exclusion settings and scan depth
             from core.constants import depth_limit
 
-            # Maigret has no `nsfw` tag. Its adult tag is `porn` (33 sites in
-            # 0.6.7), so that is the only honest thing to filter.
+            # Maigret has no `nsfw` tag. Its adult tag is `porn`, so that is
+            # the only honest thing to filter.
             excluded_tags = [] if state.nsfw_enabled else ["porn"]
             include_tags = [
                 tag for tag in (getattr(state, "include_tags", None) or []) if tag
@@ -1276,6 +1283,11 @@ class SherlockService:
                 meta.get("sites_count", "?"),
                 meta.get("updated_at", "unknown date"),
             )
+            # The freshly downloaded database is now the active source; the
+            # controller persists the matching setting value.
+            from core.state import state
+
+            state.use_local_db = False
             await self.load_sites(force=True)
             return {
                 "updated": True,

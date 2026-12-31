@@ -13,8 +13,8 @@ import flet as ft
 from flet import Control
 
 from components.app_header import AppHeader
-from components.banner_ad import build_banner_ad
 from components.empty_state import EmptyState
+from components.native_ad import build_native_ad
 from core import tokens
 from core.constants import MODE_EMAIL, MODE_PHONE, MODE_USERNAME, STORAGE_HISTORY
 from core.notify import show_snack
@@ -383,7 +383,8 @@ def HistoryScreen(banner: Control | None = None) -> Control:
         controls=[
             *header_controls,
             ft.Container(content=body, expand=True),
-            build_banner_ad(),
+            # Pinned bottom slot (cannot scroll past) — Small native ad.
+            build_native_ad(size="small"),
         ],
         expand=True,
         spacing=0,

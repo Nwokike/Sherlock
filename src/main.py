@@ -527,7 +527,7 @@ class AppController:
         self.update_service = UpdateService()
 
         # Ask the platform for the installed app's real version/build/store
-        # (Flet 1.1 Page.get_package_info) before anything reads a version.
+        # (Flet Page.get_package_info) before anything reads a version.
         await self._load_package_info()
 
         # Load saved state
@@ -581,7 +581,7 @@ class AppController:
         )
         self._controller_methods = methods
 
-        # Flet 1.1.4 system Back: the root View blocks its own pop and asks
+        # Flet 1.2.3 system Back: the root View blocks its own pop and asks
         # on_confirm_pop what Back means. In-app navigation consumes it
         # (confirm_pop(False)); only the dashboard root allows the pop so
         # Android can finish the activity.
@@ -1494,9 +1494,10 @@ class AppController:
             logger.debug("Dropping stale username progress tick — superseded scan")
             return
         state.username_progress = progress
-        # Flet 1.1 notifies on same-object assignment, which would re-render
-        # the tree on every worker tick on top of the render flusher. The
-        # object is mutated in place; the flusher owns the UI notification.
+        # Flet's observable notifies on same-object assignment, which would
+        # re-render the tree on every worker tick on top of the render
+        # flusher. The object is mutated in place; the flusher owns the UI
+        # notification.
         if state.search_mode == MODE_USERNAME and state.search_progress is not progress:
             state.search_progress = progress
         center.job_progress(
@@ -2220,6 +2221,8 @@ class AppController:
                     protection=r.get("protection", []),
                     badge=r.get("badge", ""),
                     keyword_hit=r.get("keyword_hit", False),
+                    confidence=r.get("confidence")
+                    or (r.get("extra") or {}).get("confidence", ""),
                     extra=r.get("extra") or {},
                     target=r.get("target", ""),
                 )
@@ -2456,6 +2459,8 @@ class AppController:
                             "protection": getattr(r, "protection", []),
                             "badge": getattr(r, "badge", ""),
                             "keyword_hit": getattr(r, "keyword_hit", False),
+                            "confidence": getattr(r, "confidence", "")
+                            or (getattr(r, "extra", {}) or {}).get("confidence", ""),
                             "extra": dict(getattr(r, "extra", {}) or {}),
                             "target": getattr(r, "target", ""),
                         }
@@ -2606,6 +2611,15 @@ class AppController:
                 f"Database update failed: {result['error']}", duration=10000
             )
             return result
+        # A successful update switches the active database to the downloaded
+        # copy; persist that setting so the toggle and reload agree.
+        if self.storage:
+            try:
+                from core.constants import STORAGE_LOCAL_DB
+
+                await self.storage.set(STORAGE_LOCAL_DB, "false")
+            except Exception as exc:
+                logger.warning("Could not persist downloaded-DB selection: %s", exc)
         if self._controller_methods and self._controller_methods.refresh_sites:
             await self._controller_methods.refresh_sites()
         self._show_snack(

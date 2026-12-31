@@ -142,8 +142,8 @@ def AppHeader(
             pass
 
     # Left: icon + optional title column (KTV Player: use SVG everywhere,
-    # MarkItDown: tint white on dark). SVG travels as bytes — Flet 1.1's
-    # desktop client cannot load a local SVG path.
+    # MarkItDown: tint white on dark). SVG travels as bytes — the desktop
+    # client's path loader can fail on local SVG paths.
     from components.brand_icon import app_icon_image
 
     left_controls: list[ft.Control] = [

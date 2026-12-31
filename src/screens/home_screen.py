@@ -14,8 +14,8 @@ import flet as ft
 from flet import Control
 
 from components.app_header import AppHeader
-from components.banner_ad import build_banner_ad
 from components.beta_badge import beta_badge
+from components.native_ad import build_native_ad
 from components.pill_dropdown import pill_dropdown
 from components.targets_card import TargetsCard
 from core import tokens
@@ -63,6 +63,33 @@ from state.controller_ctx import ControllerMethodsCtx
 logger = logging.getLogger("HomeScreen")
 
 
+def _blur_search_control(control) -> bool:
+    """Dismiss the keyboard via Flet 1.2's async SearchBar.blur().
+
+    Must be called with a running loop; returns whether a blur task was
+    scheduled so callers can stay silent when the event loop is absent.
+    The fire-and-forget task logs failures (for example if the control is
+    unmounted while the call is in flight) instead of leaking an unhandled
+    task exception.
+    """
+    blur = getattr(control, "blur", None)
+    if not callable(blur):
+        return False
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+
+    async def _blur_quietly():
+        try:
+            await blur()
+        except Exception as exc:
+            logger.debug("SearchBar.blur failed: %s", exc)
+
+    loop.create_task(_blur_quietly())
+    return True
+
+
 @lru_cache(maxsize=1)
 def _phone_region_options() -> tuple[list[str], dict[str, str]]:
     """Region picker values/labels from the installed numbering-plan data."""
@@ -85,6 +112,7 @@ def _phone_region_options() -> tuple[list[str], dict[str, str]]:
 
 
 # ── Feature cards data ─────────────────────────────────────────────────
+
 
 def _features_username(total: int) -> list[dict]:
     return [
@@ -675,9 +703,7 @@ def HomeScreen(banner: Control | None = None) -> Control:
                     STORAGE_EMAIL_ALLOW_LOUD, "true" if new_val else "false"
                 )
                 if pruned_modules is not None:
-                    await storage.set(
-                        STORAGE_EMAIL_MODULES, ",".join(pruned_modules)
-                    )
+                    await storage.set(STORAGE_EMAIL_MODULES, ",".join(pruned_modules))
             except Exception:
                 pass
 
@@ -697,7 +723,9 @@ def HomeScreen(banner: Control | None = None) -> Control:
     def _cycle_email_fingerprint(e):
         keys = [key for key, _label in EMAIL_FINGERPRINTS]
         current = getattr(state, "email_fingerprint", "auto")
-        next_value = keys[(keys.index(current) + 1) % len(keys)] if current in keys else keys[0]
+        next_value = (
+            keys[(keys.index(current) + 1) % len(keys)] if current in keys else keys[0]
+        )
         state.email_fingerprint = next_value
         state.progress_version += 1
 
@@ -714,10 +742,24 @@ def HomeScreen(banner: Control | None = None) -> Control:
 
     # ── Search logic ──
 
+    # Populated below when the SearchBar is built; lets the Search button
+    # dismiss the keyboard too (its click event carries the button, not the
+    # SearchBar).
+    search_input: dict[str, Control | None] = {"control": None}
+
+    def _dismiss_search_keyboard(e=None):
+        control = getattr(e, "control", None) if e is not None else None
+        if not callable(getattr(control, "blur", None)):
+            control = search_input.get("control")
+        _blur_search_control(control)
+
     def _on_search(e=None):
         query = search_query.strip() if search_query else ""
         if not query:
             return
+
+        # Flet 1.2 SearchBar.blur() dismisses the mobile keyboard cleanly.
+        _dismiss_search_keyboard(e)
 
         try:
             asyncio.create_task(haptic().medium_impact())
@@ -886,9 +928,7 @@ def HomeScreen(banner: Control | None = None) -> Control:
         asyncio.create_task(_save())
 
     def _cycle_phone_timeout(e):
-        values = list(
-            range(PHONE_TIMEOUT_RANGE[0], PHONE_TIMEOUT_RANGE[1] + 1, 5)
-        )
+        values = list(range(PHONE_TIMEOUT_RANGE[0], PHONE_TIMEOUT_RANGE[1] + 1, 5))
         current = int(getattr(state, "phone_timeout", 15))
         next_value = (
             values[(values.index(current) + 1) % len(values)]
@@ -992,7 +1032,11 @@ def HomeScreen(banner: Control | None = None) -> Control:
                 on_click=_toggle_email_loud,
                 tooltip=(
                     f"{loud_n} validators can send recovery emails or notify "
-                    + ("the target. Tap to turn off." if loud_on else "the target. Tap to enable.")
+                    + (
+                        "the target. Tap to turn off."
+                        if loud_on
+                        else "the target. Tap to enable."
+                    )
                 ),
             ),
             _category_chip(
@@ -1046,9 +1090,7 @@ def HomeScreen(banner: Control | None = None) -> Control:
             ),
             _category_chip(
                 icon=ft.Icons.BLOCK_ROUNDED,
-                label="Adult (porn): ON"
-                if state.nsfw_enabled
-                else "Adult (porn): OFF",
+                label="Adult (porn): ON" if state.nsfw_enabled else "Adult (porn): OFF",
                 color=AppColors.PRIMARY if state.nsfw_enabled else AppColors.GREY,
                 is_active=state.nsfw_enabled,
                 on_click=_toggle_nsfw,
@@ -1242,103 +1284,112 @@ def HomeScreen(banner: Control | None = None) -> Control:
             # Search field — modern SearchBar
             ft.Container(
                 alignment=ft.Alignment.CENTER,
-                content=ft.SearchBar(
-                    value=search_query,
-                    bar_hint_text=(
-                        "Enter phone (+234…) — or choose a region"
-                        if is_phone_mode
-                        else (
-                            (
-                                f"Enter email to check {state.email_total_modules:,} platforms..."
-                                if state.email_total_modules
-                                else "Enter email to check every platform..."
-                            )
-                            if is_email_mode
-                            else "Enter username (tip: user{?}name → 3 variants)..."
-                        )
-                    ),
-                    bar_leading=ft.Icon(
-                        ft.Icons.PHONE_IPHONE_ROUNDED
-                        if is_phone_mode
-                        else (
-                            ft.Icons.ALTERNATE_EMAIL_ROUNDED
-                            if is_email_mode
-                            else ft.Icons.SEARCH_ROUNDED
-                        ),
-                        color=AppColors.PRIMARY,
-                    ),
-                    bar_trailing=[
-                        ft.IconButton(
-                            icon=ft.Icons.PASTE_ROUNDED,
-                            icon_size=18,
-                            icon_color=AppColors.PRIMARY,
-                            tooltip="Paste from clipboard",
-                            on_click=_on_paste,
-                        ),
-                    ],
-                    bar_bgcolor=(
-                        AppColors.DARK_SURFACE if is_dark else AppColors.LIGHT_SURFACE
-                    ),
-                    bar_border_side=ft.BorderSide(
-                        1,
-                        ft.Colors.with_opacity(
-                            0.12,
-                            AppColors.DARK_TEXT if is_dark else AppColors.LIGHT_TEXT,
-                        ),
-                    ),
-                    bar_shape=ft.RoundedRectangleBorder(radius=tokens.RADIUS_MD),
-                    bar_text_style=ft.TextStyle(
-                        size=tokens.FONT_MD,
-                        weight=ft.FontWeight.W_500,
-                    ),
-                    bar_hint_text_style=ft.TextStyle(
-                        size=tokens.FONT_MD,
-                        weight=ft.FontWeight.W_400,
-                        color=ft.Colors.with_opacity(
-                            0.4,
-                            AppColors.DARK_TEXT if is_dark else AppColors.LIGHT_TEXT,
-                        ),
-                    ),
-                    full_screen=True,
-                    on_submit=lambda e: _on_search(),
-                    on_change=_on_input_change,
-                    autofocus=False,
-                    controls=[
-                        ft.ListTile(
-                            title=ft.Text(
-                                e.get("query", ""),
-                                size=tokens.FONT_SM,
-                                font_family="Outfit",
-                            ),
-                            leading=ft.Icon(
-                                ft.Icons.PHONE_IPHONE_ROUNDED
-                                if is_phone_mode
-                                else (
-                                    ft.Icons.ALTERNATE_EMAIL_ROUNDED
-                                    if is_email_mode
-                                    else ft.Icons.HISTORY_ROUNDED
-                                ),
-                                size=16,
-                                color=AppColors.PRIMARY,
-                            ),
-                            on_click=lambda _, entry=e: _on_history_click(entry),
-                        )
-                        for e in (
-                            [
-                                item
-                                for item in (state.history or [])
-                                if (
-                                    item.get("mode")
-                                    or (
-                                        MODE_EMAIL
-                                        if "@" in item.get("query", "")
-                                        else MODE_USERNAME
-                                    )
+                content=(
+                    search_bar_control := ft.SearchBar(
+                        value=search_query,
+                        bar_hint_text=(
+                            "Enter phone (+234…) — or choose a region"
+                            if is_phone_mode
+                            else (
+                                (
+                                    f"Enter email to check {state.email_total_modules:,} platforms..."
+                                    if state.email_total_modules
+                                    else "Enter email to check every platform..."
                                 )
-                                == state.search_mode
-                            ][:5]
-                        )
-                    ],
+                                if is_email_mode
+                                else "Enter username (tip: user{?}name → 3 variants)..."
+                            )
+                        ),
+                        bar_leading=ft.Icon(
+                            ft.Icons.PHONE_IPHONE_ROUNDED
+                            if is_phone_mode
+                            else (
+                                ft.Icons.ALTERNATE_EMAIL_ROUNDED
+                                if is_email_mode
+                                else ft.Icons.SEARCH_ROUNDED
+                            ),
+                            color=AppColors.PRIMARY,
+                        ),
+                        bar_trailing=[
+                            ft.IconButton(
+                                icon=ft.Icons.PASTE_ROUNDED,
+                                icon_size=18,
+                                icon_color=AppColors.PRIMARY,
+                                tooltip="Paste from clipboard",
+                                on_click=_on_paste,
+                            ),
+                        ],
+                        bar_bgcolor=(
+                            AppColors.DARK_SURFACE
+                            if is_dark
+                            else AppColors.LIGHT_SURFACE
+                        ),
+                        bar_border_side=ft.BorderSide(
+                            1,
+                            ft.Colors.with_opacity(
+                                0.12,
+                                AppColors.DARK_TEXT
+                                if is_dark
+                                else AppColors.LIGHT_TEXT,
+                            ),
+                        ),
+                        bar_shape=ft.RoundedRectangleBorder(radius=tokens.RADIUS_MD),
+                        bar_text_style=ft.TextStyle(
+                            size=tokens.FONT_MD,
+                            weight=ft.FontWeight.W_500,
+                        ),
+                        bar_hint_text_style=ft.TextStyle(
+                            size=tokens.FONT_MD,
+                            weight=ft.FontWeight.W_400,
+                            color=ft.Colors.with_opacity(
+                                0.4,
+                                AppColors.DARK_TEXT
+                                if is_dark
+                                else AppColors.LIGHT_TEXT,
+                            ),
+                        ),
+                        full_screen=True,
+                        text_input_action=ft.TextInputAction.SEARCH,
+                        on_submit=lambda e: _on_search(e),
+                        on_change=_on_input_change,
+                        autofocus=False,
+                        controls=[
+                            ft.ListTile(
+                                title=ft.Text(
+                                    e.get("query", ""),
+                                    size=tokens.FONT_SM,
+                                    font_family="Outfit",
+                                ),
+                                leading=ft.Icon(
+                                    ft.Icons.PHONE_IPHONE_ROUNDED
+                                    if is_phone_mode
+                                    else (
+                                        ft.Icons.ALTERNATE_EMAIL_ROUNDED
+                                        if is_email_mode
+                                        else ft.Icons.HISTORY_ROUNDED
+                                    ),
+                                    size=16,
+                                    color=AppColors.PRIMARY,
+                                ),
+                                on_click=lambda _, entry=e: _on_history_click(entry),
+                            )
+                            for e in (
+                                [
+                                    item
+                                    for item in (state.history or [])
+                                    if (
+                                        item.get("mode")
+                                        or (
+                                            MODE_EMAIL
+                                            if "@" in item.get("query", "")
+                                            else MODE_USERNAME
+                                        )
+                                    )
+                                    == state.search_mode
+                                ][:5]
+                            )
+                        ],
+                    )
                 ),
                 padding=ft.Padding(
                     tokens.SPACE_LG, tokens.SPACE_SM, tokens.SPACE_LG, 0
@@ -1377,44 +1428,44 @@ def HomeScreen(banner: Control | None = None) -> Control:
                         ft.Semantics(
                             identifier="home-scan",
                             content=ft.FilledButton(
-                            content=ft.Row(
-                                [
-                                    ft.Icon(
-                                        ft.Icons.PHONE_IPHONE_ROUNDED
-                                        if is_phone_mode
-                                        else (
-                                            ft.Icons.ALTERNATE_EMAIL_ROUNDED
-                                            if is_email_mode
-                                            else ft.Icons.SEARCH_ROUNDED
+                                content=ft.Row(
+                                    [
+                                        ft.Icon(
+                                            ft.Icons.PHONE_IPHONE_ROUNDED
+                                            if is_phone_mode
+                                            else (
+                                                ft.Icons.ALTERNATE_EMAIL_ROUNDED
+                                                if is_email_mode
+                                                else ft.Icons.SEARCH_ROUNDED
+                                            ),
+                                            size=tokens.ICON_MD,
+                                            color=ft.Colors.WHITE,
                                         ),
-                                        size=tokens.ICON_MD,
-                                        color=ft.Colors.WHITE,
-                                    ),
-                                    ft.Text(
-                                        "Scan Phone"
-                                        if is_phone_mode
-                                        else (
-                                            "Search Emails"
-                                            if is_email_mode
-                                            else "Search Networks"
+                                        ft.Text(
+                                            "Scan Phone"
+                                            if is_phone_mode
+                                            else (
+                                                "Search Emails"
+                                                if is_email_mode
+                                                else "Search Networks"
+                                            ),
+                                            size=tokens.FONT_MD,
+                                            weight=ft.FontWeight.W_600,
+                                            color=ft.Colors.WHITE,
+                                            font_family="Outfit",
                                         ),
-                                        size=tokens.FONT_MD,
-                                        weight=ft.FontWeight.W_600,
-                                        color=ft.Colors.WHITE,
-                                        font_family="Outfit",
-                                    ),
-                                ],
-                                spacing=8,
-                                tight=True,
-                            ),
-                            on_click=lambda _: _on_search(),
-                            style=ft.ButtonStyle(
-                                shape=ft.RoundedRectangleBorder(
-                                    radius=tokens.RADIUS_FULL,
+                                    ],
+                                    spacing=8,
+                                    tight=True,
                                 ),
-                                bgcolor=AppColors.PRIMARY,
-                                padding=ft.Padding(32, 14, 32, 14),
-                            ),
+                                on_click=lambda _: _on_search(),
+                                style=ft.ButtonStyle(
+                                    shape=ft.RoundedRectangleBorder(
+                                        radius=tokens.RADIUS_FULL,
+                                    ),
+                                    bgcolor=AppColors.PRIMARY,
+                                    padding=ft.Padding(32, 14, 32, 14),
+                                ),
                             ),
                         ),
                     ],
@@ -1469,8 +1520,8 @@ def HomeScreen(banner: Control | None = None) -> Control:
                 if recent_rows
                 else []
             ),
-            # Banner ad (after recent searches) — DDGS placement
-            build_banner_ad(),
+            # Native ad (Medium — scrollable slot after recent searches)
+            build_native_ad(size="medium"),
             # What Sherlock Can Do / Email Intelligence
             ft.Container(
                 content=ft.Column(
@@ -1516,8 +1567,8 @@ def HomeScreen(banner: Control | None = None) -> Control:
                     tokens.SPACE_LG, 0, tokens.SPACE_LG, tokens.SPACE_LG
                 ),
             ),
-            # Banner ad (after features) — DDGS placement
-            build_banner_ad(),
+            # Native ad (Small — alternating scrollable slot after features)
+            build_native_ad(size="small"),
             # How It Works
             ft.Container(
                 content=ft.Column(
@@ -1597,6 +1648,7 @@ def HomeScreen(banner: Control | None = None) -> Control:
         scroll=ft.ScrollMode.AUTO,
         expand=True,
     )
+    search_input["control"] = search_bar_control
 
     return ft.Container(
         content=ft.Column(

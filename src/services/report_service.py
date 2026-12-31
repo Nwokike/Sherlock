@@ -71,6 +71,12 @@ def _detail_text(data: dict) -> str:
     )
 
 
+def _confidence_label(result) -> str:
+    """Display Maigret's upstream confidence value without filtering rows."""
+    value = str(getattr(result, "confidence", "") or "").strip()
+    return value.title() if value else "—"
+
+
 def generate_markdown_report(
     username: str,
     found: list,
@@ -103,13 +109,14 @@ def generate_markdown_report(
         "",
     ]
     if found:
-        lines.append("| Platform | Profile URL | Time (s) |")
-        lines.append("|---|---|---|")
+        lines.append("| Platform | Profile URL | Confidence | Time (s) |")
+        lines.append("|---|---|---|---|")
         for r in found:
             url = getattr(r, "url_user", None) or getattr(r, "url_main", "") or ""
             qt = getattr(r, "query_time", None)
             lines.append(
                 f"| {getattr(r, 'site_name', '?')} | {url} | "
+                f"{_confidence_label(r)} | "
                 f"{f'{qt:.2f}' if qt else ''} |"
             )
     else:
@@ -185,8 +192,9 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
 <h2>Confirmed Accounts</h2>
 {% if found_rows %}
-<table><tr><th>Platform</th><th>Profile URL</th></tr>
+<table><tr><th>Platform</th><th>Confidence</th><th>Profile URL</th></tr>
 {% for r in found_rows %}<tr><td>{{ r.site }}</td>
+<td>{{ r.confidence }}</td>
 <td><a href="{{ r.url }}">{{ r.url }}</a></td></tr>{% endfor %}
 </table>
 {% else %}<p class="dim">No claimed accounts found.</p>{% endif %}
@@ -231,6 +239,7 @@ def generate_html_report(
         {
             "site": getattr(r, "site_name", "?"),
             "url": getattr(r, "url_user", None) or getattr(r, "url_main", "") or "",
+            "confidence": _confidence_label(r),
         }
         for r in found
     ]
@@ -905,11 +914,12 @@ def generate_pdf_dossier(
     # Found accounts table — tappable links: Paragraph <a href> wires
     # reportlab's linkURL, wraps naturally (no more 120-char truncation).
     story.append(Paragraph("Confirmed Accounts", styles["H1Gold"]))
-    header = ["Platform", "Profile URL"]
+    header = ["Platform", "Confidence", "Profile URL"]
     rows = [header]
     for r in found:
         url = getattr(r, "url_user", None) or getattr(r, "url_main", "") or ""
         site_label = str(getattr(r, "site_name", "?"))
+        confidence_label = _confidence_label(r)
         if url:
             safe = (
                 url.replace("&", "&amp;")
@@ -920,6 +930,7 @@ def generate_pdf_dossier(
             rows.append(
                 [
                     site_label,
+                    confidence_label,
                     Paragraph(
                         f'<a href="{safe}"><font size="7.5" color="#1565C0">'
                         f"{safe}</font></a>",
@@ -928,11 +939,11 @@ def generate_pdf_dossier(
                 ]
             )
         else:
-            rows.append([site_label, ""])
+            rows.append([site_label, confidence_label, ""])
 
     results_table = Table(
         rows,
-        colWidths=[1.4 * inch, 5.0 * inch],
+        colWidths=[1.25 * inch, 0.8 * inch, 4.8 * inch],
         repeatRows=1,
         style=TableStyle(
             [
@@ -1172,6 +1183,9 @@ def generate_xmind_case(
                 except Exception:
                     pass
             acct.addLabel("Claimed")
+            confidence_label = _confidence_label(r)
+            if confidence_label != "—":
+                acct.addLabel(f"Confidence: {confidence_label}")
 
             enrich = enrichments.get(url or "")
             if enrich:
@@ -1234,6 +1248,9 @@ def generate_xmind_case(
                         sub.setURLHyperlink(c_url)
                     except Exception:
                         pass
+                c_confidence = _confidence_label(r)
+                if c_confidence != "—":
+                    sub.addLabel(f"Confidence: {c_confidence}")
                 sub.addMarker(
                     MarkerId.starGold
                     if hasattr(MarkerId, "starGold") and enrichments.get(c_url or "")

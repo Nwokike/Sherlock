@@ -1,8 +1,8 @@
 """Application-wide constants."""
 
 APP_NAME = "Sherlock"
-APP_VERSION = "2.5.1"
-APP_BUILD_NUMBER = 17
+APP_VERSION = "2.6.0"
+APP_BUILD_NUMBER = 18
 
 # ── Update & Distribution URLs ─────────────────────────────────────────
 UPDATE_CONFIG_URL = (
@@ -147,7 +147,10 @@ def clamp_range(value: int, bounds: tuple[int, int]) -> int:
     return max(low, min(high, value))
 
 # ── AdMob unit IDs ─────────────────────────────────────────────────────
-AD_BANNER_UNIT_ID = "ca-app-pub-5679949845754640/5131365762"
+# Native unit created in AdMob for Sherlock. Empty string disables native
+# ads cleanly (the builder returns a zero-size control); release-tag CI
+# blocks tagging while this is empty or still a Google test unit.
+AD_NATIVE_UNIT_ID = "ca-app-pub-5679949845754640/8204587054"
 
 # ── Error messages ────────────────────────────────────────────────────
 ERR_NETWORK = "Network error. Check your connection."

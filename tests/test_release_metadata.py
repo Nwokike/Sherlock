@@ -9,7 +9,7 @@ import tomllib
 from pathlib import Path
 
 from core.changelog import CHANGELOG, notes_for
-from core.constants import APP_BUILD_NUMBER, APP_VERSION
+from core.constants import AD_NATIVE_UNIT_ID, APP_BUILD_NUMBER, APP_VERSION
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -28,6 +28,23 @@ def test_pyproject_and_constants_agree():
     data = tomllib.loads((ROOT / "pyproject.toml").read_text())
     assert data["project"]["version"] == APP_VERSION
     assert str(data["tool"]["flet"]["build_number"]) == str(APP_BUILD_NUMBER)
+
+
+def test_release_metadata_constraints_are_preserved():
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    tool = data["tool"]["flet"]
+    assert tool["copyright"] == "Copyright (C) 2026 Kiri"
+    # Adding company would move existing Windows %APPDATA% storage.
+    assert "company" not in tool
+    assert tool["linux"]["categories"] == ["Utility", "Development", "Network"]
+    assert AD_NATIVE_UNIT_ID
+    assert "3940256099942544" not in AD_NATIVE_UNIT_ID
+
+    workflow = (ROOT / ".github" / "workflows" / "build-all.yml").read_text()
+    assert workflow.count("java-version: 21") == 2
+    assert "AD_NATIVE_UNIT_ID" in workflow
+    assert "GetStringFileInfo" in workflow
+    assert "VersionInfoCompany=Kiri" in workflow
 
 
 def test_version_json_matches_or_trails_the_app():

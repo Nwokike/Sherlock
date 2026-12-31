@@ -3,6 +3,13 @@ date — works fully offline. One line per release; keep the entry for the
 current APP_VERSION in sync when bumping (guarded by tests)."""
 
 CHANGELOG: dict[str, str] = {
+    "2.6.0": (
+        "• Maigret 0.6.8: 32,000+ live sites, upstream false-positive fixes, and confidence badges on claimed profiles\n"
+        "• Flet 1.2.3 upgrade: new Android/desktop runtime, smoother dialogs and Back handling, faster file operations, and Search now sends the keyboard's Search action\n"
+        "• Banner ads replaced with native Medium and Small ads styled to match Sherlock, with no glass frames; settings, home, results, history, and site selection each use the right size, and interstitials run on Flet Ads 1.2's AdPreloader\n"
+        "• Bundled Database now truly selects the database packaged with Maigret 0.6.8; Update Site Database switches to the downloaded copy\n"
+        "• Build 18: Android builds move to JDK 21; Windows installer metadata follows Flet's recommended setup\n"
+    ),
     "2.5.1": (
         "• Username scans now reach 100%: Maigret timeout defaults are counted as errors instead of being silently dropped\n"
         "• Recursive search now opens a review sheet with discovered IDs; choose which target to scan instead of automatic full-database rescans and duplicate results\n"

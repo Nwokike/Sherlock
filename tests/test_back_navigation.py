@@ -12,6 +12,15 @@ def test_back_closes_an_open_dialog_first():
         )
         == "dialog"
     )
+    # Dialog precedence holds over subviews and non-home dashboard tabs too.
+    assert (
+        _back_action("results", 0, onboarding=False, dialog_open=True)
+        == "dialog"
+    )
+    assert (
+        _back_action("dashboard", 1, onboarding=False, dialog_open=True)
+        == "dialog"
+    )
 
 
 def test_back_leaves_results_and_sites_before_exiting():

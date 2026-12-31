@@ -311,3 +311,37 @@ class TestOnDeviceFixes:
             target_query="target", search_mode="username", checked=10, total=100
         )
         assert any("10/100" in t for t in texts_of(running))
+
+    def test_banner_stays_initializing_until_first_check(self):
+        import flet as ft
+
+        from components.active_scan_banner import ActiveScanBanner
+        from tests.flet_tree import walk
+
+        waiting = ActiveScanBanner(
+            target_query="target",
+            search_mode="username",
+            checked=0,
+            total=32085,
+        )
+        texts = [
+            c.value
+            for c in walk(waiting)
+            if hasattr(c, "value") and isinstance(c.value, str)
+        ]
+        assert "Initializing..." in texts
+        assert not any("0/32085" in t for t in texts)
+        bars = [c for c in walk(waiting) if isinstance(c, ft.ProgressBar)]
+        assert bars and bars[0].value is None
+
+        first = ActiveScanBanner(
+            target_query="target", search_mode="username", checked=1, total=100
+        )
+        texts = [
+            c.value
+            for c in walk(first)
+            if hasattr(c, "value") and isinstance(c.value, str)
+        ]
+        assert any("1/100" in t for t in texts)
+        bars = [c for c in walk(first) if isinstance(c, ft.ProgressBar)]
+        assert bars and bars[0].value == 1 / 100

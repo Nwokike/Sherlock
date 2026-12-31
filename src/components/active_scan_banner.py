@@ -40,8 +40,12 @@ def ActiveScanBanner(
         # Counts are full but the engine hasn't returned (drains / final
         # reconciliation) — say that instead of a stuck 100%.
         progress_str = f"Finishing… {checked}/{total}"
+    elif checked == 0:
+        # Stay in Initializing until the first check completes (1/N) —
+        # never show a frozen 0/N while waiting for the first result.
+        progress_str = "Initializing..."
     else:
-        progress_str = f"{checked}/{total} ({pct}%)" if total > 0 else "Initializing..."
+        progress_str = f"{checked}/{total} ({pct}%)"
 
     return ft.Container(
         content=ft.Row(
@@ -82,7 +86,9 @@ def ActiveScanBanner(
                             vertical_alignment=ft.CrossAxisAlignment.CENTER,
                         ),
                         ft.ProgressBar(
-                            value=(checked / max(total, 1)) if total > 0 else None,
+                            value=(checked / total)
+                            if (total > 0 and checked > 0)
+                            else None,
                             color=AppColors.PRIMARY,
                             bgcolor=ft.Colors.with_opacity(0.12, AppColors.PRIMARY),
                             height=3,

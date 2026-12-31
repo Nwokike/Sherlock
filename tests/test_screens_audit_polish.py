@@ -186,6 +186,72 @@ def test_results_screen_stable_stat_cards():
     assert "5203" in texts
 
 
+def test_results_progress_stays_initializing_until_first_check():
+    state.reset_search()
+    state.search_mode = MODE_USERNAME
+    state.current_username = "alice"
+    state.username_searching = True
+    state.username_progress = SearchProgress(
+        username="alice", total_sites=32085, checked_sites=0, is_running=True
+    )
+    try:
+        nodes = _mount_screen(lambda: ResultsScreen())
+        texts = _extract_texts(nodes)
+        assert "Initializing..." in texts
+        assert not any("Checking 0/" in t for t in texts)
+        bars = [n for n in nodes if isinstance(n, ft.ProgressBar)]
+        assert bars and bars[0].value is None
+
+        state.username_progress = SearchProgress(
+            username="alice", total_sites=32085, checked_sites=1, is_running=True
+        )
+        nodes = _mount_screen(lambda: ResultsScreen())
+        texts = _extract_texts(nodes)
+        assert "Initializing..." not in texts
+        assert any(t.startswith("Checking 1/32085 sites") for t in texts)
+        bars = [n for n in nodes if isinstance(n, ft.ProgressBar)]
+        assert bars and bars[0].value == 1 / 32085
+    finally:
+        state.username_searching = False
+        state.reset_search()
+
+
+def test_phone_and_email_progress_stay_initializing_at_zero():
+    state.reset_search()
+    state.search_mode = MODE_PHONE
+    state.phone_current = "+2348031234567"
+    state.phone_searching = True
+    phone = PhoneSearchProgress("+2348031234567", "NG")
+    phone.metadata = build_metadata("+2348031234567")
+    phone.total = 5
+    phone.checked = 0
+    phone.is_running = True
+    state.phone_progress = phone
+    try:
+        texts = _extract_texts(_mount_screen(lambda: ResultsScreen()))
+        assert "Initializing..." in texts
+        assert not any("Checking 0/" in t for t in texts)
+
+        phone.checked = 1
+        texts = _extract_texts(_mount_screen(lambda: ResultsScreen()))
+        assert "Initializing..." not in texts
+        assert any(t.startswith("Checking 1/5 platforms") for t in texts)
+
+        state.search_mode = MODE_EMAIL
+        state.email_current = "a@b.co"
+        state.email_searching = True
+        state.email_progress = EmailSearchProgress(
+            email="a@b.co", total_modules=169, checked_modules=0, is_running=True
+        )
+        texts = _extract_texts(_mount_screen(lambda: ResultsScreen()))
+        assert "Initializing..." in texts
+        assert not any("Checking 0/" in t for t in texts)
+    finally:
+        state.phone_searching = False
+        state.email_searching = False
+        state.reset_search()
+
+
 # ── 4. SettingsScreen Tests ────────────────────────────────────────────
 
 

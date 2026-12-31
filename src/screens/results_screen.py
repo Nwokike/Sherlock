@@ -693,7 +693,9 @@ def ResultsScreen() -> Control:
             progress_label = (
                 f"Cancelled — {phone_view.checked}/{phone_view.total} checks"
             )
-        elif phone_view.checked == 0 and phone_view.total == 0:
+        elif phone_view.checked == 0:
+            # Initializing phase — stay here until the first check completes
+            # (1/N); never show a frozen 0/N while waiting for it.
             progress_label = "Initializing..."
         else:
             pct = int(phone_view.checked / max(phone_view.total, 1) * 100)
@@ -936,8 +938,9 @@ def ResultsScreen() -> Control:
         )
         if active_progress and getattr(active_progress, "is_cancelled", False):
             progress_label = f"Cancelled — {checked}/{total} checked"
-        elif checked == 0 and engine_total == 0:
-            # Initializing phase — same rationale as the username branch.
+        elif checked == 0:
+            # Initializing phase — same rationale as the username branch:
+            # stay here until the first check completes (1/N).
             progress_label = "Initializing..."
         else:
             pct = int(checked / max(total, 1) * 100)
@@ -1115,11 +1118,10 @@ def ResultsScreen() -> Control:
         )
         if username_view.is_cancelled:
             progress_label = f"Cancelled — {checked}/{total} checked"
-        elif checked == 0 and username_view.engine_total == 0:
-            # Initializing phase — mirrors the ActiveScanBanner: the engine
-            # has not reported a single site yet, so a 0/N denominator is
-            # meaningless; show the same "Initializing..." state the banner
-            # shows instead of a frozen 0/total bar.
+        elif checked == 0:
+            # Initializing phase — stay in this state until the first site
+            # check completes (1/N). The engine total can be known before any
+            # result arrives, so switch on checked, not on the denominator.
             progress_label = "Initializing..."
         else:
             pct = int(checked / max(total, 1) * 100)
@@ -1172,15 +1174,11 @@ def ResultsScreen() -> Control:
     )
     progress_section = ft.Container(width=0, height=0)
     if is_running and active_progress:
-        # Indeterminate (value=None) while the engine has reported nothing —
-        # the same continuously-filling "Initializing" animation the
-        # ActiveScanBanner shows. Once the first site completes (or the
-        # engine publishes its real denominator), switch to a determinate
+        # Indeterminate (value=None) for the whole Initializing phase — the
+        # same continuously-filling animation the ActiveScanBanner shows.
+        # Only once the first check completes (1/N) switch to the determinate
         # 0..1 fraction.
-        engine_known_total = username_view.engine_total or (
-            getattr(active_progress, "total_modules", 0) or 0
-        ) or (getattr(active_progress, "total", 0) or 0)
-        if checked == 0 and engine_known_total == 0:
+        if checked == 0:
             progress_val = None
         elif total > 0:
             progress_val = checked / total

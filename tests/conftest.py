@@ -118,6 +118,16 @@ def _reset_search_flags():
     state.results_tab = 0
     state.results_filter = ""
     state.filter_reset_version = 0
+    state.sites_total = 0
+    state.sites_version = 0
+    state.sites_cache = []
+    state.sites_tags_map = {}
+    state.sites_tag_index = {}
+    state.sites_popular = []
+    state.sites_all_tags = []
+    state.sites_loading = False
+    state.sites_error = ""
+    state.adult_sites_total = 0
     from services import job_descriptor, notification_service
 
     job_descriptor._lock = asyncio.Lock()
@@ -147,6 +157,16 @@ def _reset_search_flags():
     state.results_tab = 0
     state.results_filter = ""
     state.filter_reset_version = 0
+    state.sites_total = 0
+    state.sites_version = 0
+    state.sites_cache = []
+    state.sites_tags_map = {}
+    state.sites_tag_index = {}
+    state.sites_popular = []
+    state.sites_all_tags = []
+    state.sites_loading = False
+    state.sites_error = ""
+    state.adult_sites_total = 0
     notification_service.center._service = None
     notification_service.center._epoch = 0
     notification_service.center._destroyed = False

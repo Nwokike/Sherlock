@@ -1987,36 +1987,6 @@ def _build_appbar(active_view: str, active_tab: int, controller) -> ft.AppBar:
     return None
 
 
-def _startup_splash(page: ft.Page | None = None) -> Control:
-    """Startup gate: brand SVG icon with the loading spinner beneath it.
-
-    Mirrors the sibling Kiri apps: the client animates the spinner while
-    Python finishes the site-database load, so the UI never freezes mid-paint.
-    """
-    from components.brand_icon import app_icon_image
-    from core import tokens
-
-    return ft.Container(
-        expand=True,
-        bgcolor=AppColors.get_bg(page),
-        alignment=ft.Alignment.CENTER,
-        content=ft.Column(
-            controls=[
-                app_icon_image(page, size=tokens.HERO_ICON_SIZE),
-                ft.Container(height=tokens.SPACE_XL),
-                ft.ProgressRing(
-                    width=40,
-                    height=40,
-                    stroke_width=3,
-                    color=AppColors.PRIMARY,
-                ),
-            ],
-            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-            spacing=0,
-        ),
-    )
-
-
 @ft.component
 def AppShell() -> Control:
     """Top-level shell. Branches: onboarding, results, sites, or dashboard tabs."""
@@ -2113,16 +2083,6 @@ def AppShell() -> Control:
         if not page or not page.views:
             return
 
-        # Startup splash: no appbar or navigation bar while the database loads.
-        if not state.app_ready:
-            page.views[0].appbar = None
-            page.views[0].navigation_bar = None
-            try:
-                page.update()
-            except Exception:
-                pass
-            return
-
         # Sync appbar
         try:
             page.views[0].appbar = _build_appbar(active_view, active_tab, controller)
@@ -2185,7 +2145,6 @@ def AppShell() -> Control:
             active_view,
             state.has_accepted_terms,
             state.theme_mode,
-            state.app_ready,
         ],
     )
 
@@ -2242,9 +2201,6 @@ def AppShell() -> Control:
     from screens.results_screen import ResultsScreen
     from screens.settings_screen import SettingsScreen
     from screens.sites_screen import SitesScreen
-
-    if not state.app_ready:
-        return ft.SafeArea(content=_startup_splash(), expand=True)
 
     if _should_show_onboarding(state):
         screen = OnboardingScreen()

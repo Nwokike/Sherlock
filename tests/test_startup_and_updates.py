@@ -1,4 +1,4 @@
-"""Tests for the 2.6.1 startup splash gate and always-check update triggers."""
+"""Tests for immediate shell startup and always-check update triggers."""
 
 from __future__ import annotations
 
@@ -9,14 +9,12 @@ import flet as ft
 import pytest
 from flet.components.component import Component, Renderer
 
-from app_shell import AppShell, _startup_splash
-from components.brand_icon import app_icon_svg
+import app_shell as app_shell_module
+from app_shell import AppShell
 from core.state import state
-from core.theme import AppColors
 from main import AppController
 from state.app_state import AppStateCtx
 from state.controller_ctx import ControllerMethods, ControllerMethodsCtx
-from tests.flet_tree import walk
 
 
 def _mount_shell():
@@ -64,120 +62,87 @@ def _scheduled_update_checks(controller, fake_page):
     ]
 
 
-def test_startup_splash_is_brand_svg_icon_and_spinner_only():
-    dark = SimpleNamespace(
-        theme_mode=ft.ThemeMode.DARK,
-        platform_brightness=ft.Brightness.LIGHT,
-    )
-    nodes = list(walk(_startup_splash(dark)))
-    images = [n for n in nodes if isinstance(n, ft.Image)]
-    rings = [n for n in nodes if isinstance(n, ft.ProgressRing)]
-
-    assert len(images) == 1
-    assert images[0].src == app_icon_svg()
-    assert images[0].src.lstrip().startswith(b"<")
-    assert images[0].color == ft.Colors.WHITE
-    assert images[0].color_blend_mode == ft.BlendMode.SRC_IN
-    assert len(rings) == 1
-    assert rings[0].color == AppColors.PRIMARY
-    assert not [n for n in nodes if isinstance(n, ft.Text)]
-    assert isinstance(nodes[0], ft.Container)
-    assert nodes[0].expand is True
-    assert nodes[0].bgcolor == AppColors.DARK_BG_1
-
-    light = SimpleNamespace(
-        theme_mode=ft.ThemeMode.LIGHT,
-        platform_brightness=ft.Brightness.LIGHT,
-    )
-    light_nodes = list(walk(_startup_splash(light)))
-    light_image = next(n for n in light_nodes if isinstance(n, ft.Image))
-    assert light_image.color is None
-    assert light_image.color_blend_mode is None
-    assert light_nodes[0].bgcolor == AppColors.LIGHT_BG
+def test_startup_no_longer_exposes_splash_or_gate():
+    assert not hasattr(app_shell_module, "_startup_splash")
+    assert not hasattr(state, "app_ready")
 
 
-def test_app_shell_shows_splash_until_app_ready_then_onboarding():
+def test_app_shell_renders_onboarding_immediately_while_sites_load():
     saved = (
-        state.app_ready,
         state.is_first_launch,
         state.has_accepted_terms,
         state.is_searching,
         state.pending_view,
+        state.sites_cache,
+        state.sites_total,
+        state.sites_loading,
     )
     try:
         state.is_searching = False
         state.pending_view = None
         state.is_first_launch = True
         state.has_accepted_terms = False
+        state.sites_cache = []
+        state.sites_total = 0
+        state.sites_loading = True
 
-        state.app_ready = False
-        splash_nodes = _mount_shell()
-        assert sum(isinstance(n, ft.ProgressRing) for n in splash_nodes) == 1
-        assert sum(isinstance(n, ft.Image) for n in splash_nodes) == 1
-        splash_texts = [
+        nodes = _mount_shell()
+        assert not [n for n in nodes if isinstance(n, ft.ProgressRing)]
+        texts = [
             str(n.value)
-            for n in splash_nodes
+            for n in nodes
             if isinstance(n, ft.Text) and n.value is not None
         ]
-        assert splash_texts == []
-
-        state.app_ready = True
-        onboarding_nodes = _mount_shell()
-        assert not [n for n in onboarding_nodes if isinstance(n, ft.ProgressRing)]
-        onboarding_texts = [
-            str(n.value)
-            for n in onboarding_nodes
-            if isinstance(n, ft.Text) and n.value is not None
-        ]
-        assert any("Next" in text or "Get Started" in text for text in onboarding_texts)
+        assert any("Next" in text or "Get Started" in text for text in texts)
     finally:
         (
-            state.app_ready,
             state.is_first_launch,
             state.has_accepted_terms,
             state.is_searching,
             state.pending_view,
+            state.sites_cache,
+            state.sites_total,
+            state.sites_loading,
         ) = saved
 
 
-def test_startup_load_sites_releases_splash_on_success_and_failure(fake_page):
+def test_preload_sites_is_background_and_handles_success_failure_unavailable(
+    fake_page,
+):
     controller = AppController(fake_page)
-    saved = state.app_ready
     calls = []
+    saved_error = state.sites_error
 
+    async def ok():
+        calls.append("load")
+
+    controller.sherlock_service = SimpleNamespace(is_available=True)
+    controller._load_and_cache_sites = ok
     try:
-
-        async def ok():
-            calls.append("load")
-
-        controller.sherlock_service = SimpleNamespace(is_available=True)
-        controller._load_and_cache_sites = ok
-        state.app_ready = False
-        asyncio.run(controller._startup_load_sites())
+        state.sites_error = ""
+        asyncio.run(controller._preload_sites())
         assert calls == ["load"]
-        assert state.app_ready is True
+        assert not hasattr(state, "app_ready")
 
         async def boom():
             calls.append("boom")
             raise RuntimeError("db load failed")
 
         controller._load_and_cache_sites = boom
-        state.app_ready = False
-        asyncio.run(controller._startup_load_sites())
+        asyncio.run(controller._preload_sites())
         assert calls == ["load", "boom"]
-        assert state.app_ready is True
 
         async def should_not_run():
             calls.append("should_not_run")
 
         controller.sherlock_service = SimpleNamespace(is_available=False)
         controller._load_and_cache_sites = should_not_run
-        state.app_ready = False
-        asyncio.run(controller._startup_load_sites())
+        state.sites_error = ""
+        asyncio.run(controller._preload_sites())
         assert calls == ["load", "boom"]
-        assert state.app_ready is True
+        assert "unavailable" in state.sites_error.lower()
     finally:
-        state.app_ready = saved
+        state.sites_error = saved_error
 
 
 @pytest.mark.parametrize(

@@ -530,12 +530,6 @@ class AppController:
         # (Flet Page.get_package_info) before anything reads a version.
         await self._load_package_info()
 
-        # Warm reopen (the process kept the site list in memory): skip the
-        # splash. Cold start leaves this False so AppShell paints the icon +
-        # spinner while the site database loads (before _load_saved_state
-        # restores the cached site-name list from storage).
-        state.app_ready = bool(state.sites_cache)
-
         # Load saved state
         await self._load_saved_state()
         self._select_resume_surface()
@@ -546,9 +540,6 @@ class AppController:
             await self.ad_service.preload_interstitial()
 
         self.page.run_task(_consent_and_preload)
-
-        # Load sites behind the startup splash, then reveal the shell.
-        self.page.run_task(self._startup_load_sites)
 
         # Check for remote updates / announcements in background
         self.page.run_task(self.check_for_updates)
@@ -623,6 +614,9 @@ class AppController:
         except Exception:
             logger.debug("system-back confirm install failed", exc_info=True)
         logger.info("AppShell mounted successfully")
+        # Warm the site database after the first frame is on screen; the load
+        # runs in a worker thread and never gates the UI.
+        self.page.run_task(self._preload_sites)
         if self._interrupted_job:
             mode, target = self._interrupted_job
             label = f"{target}" if mode != "email" else target
@@ -1003,28 +997,28 @@ class AppController:
         except Exception as e:
             logger.warning("Settings load failed: %s", e)
 
-    async def _startup_load_sites(self) -> None:
-        """Load the site database behind the startup splash, then reveal the shell.
+    async def _preload_sites(self) -> None:
+        """Warm the site database in the background after the first frame.
 
-        The synchronous post-parse work (observable sites list, tag census,
-        site indices) runs on the event loop, so ordinary screens would freeze
-        while it runs. The client animates the splash spinner meanwhile; a
-        load failure still reveals the shell.
+        The whole load/ranking/index build runs in a worker thread and
+        publishes a plain snapshot on the main loop, so onboarding and Home
+        stay responsive. A failure is logged and surfaced via
+        state.sites_error for the Sites screen retry UI.
         """
+        if not self.sherlock_service or not self.sherlock_service.is_available:
+            state.sites_error = "The site database is unavailable."
+            return
         try:
-            if self.sherlock_service and self.sherlock_service.is_available:
-                await self._load_and_cache_sites()
+            await self._load_and_cache_sites()
         except Exception as exc:
             logger.exception("Startup site load failed: %s", exc)
-        finally:
-            state.app_ready = True
 
     async def _load_and_cache_sites(self) -> None:
         """Load the site database, publish to state, and warm the cache.
 
         Wraps `SherlockService.load_sites` so the controller (not the
         service) owns persistence. Call sites:
-        - app startup (`_startup_load_sites`, behind the splash)
+        - startup background preload (`_preload_sites`)
         - `refresh_sites` (used by Settings after manifest/DB changes)
         """
         if not self.sherlock_service:
@@ -1033,7 +1027,9 @@ class AppController:
         if not count or not state.sites_cache:
             return
         try:
-            await self.storage.set(STORAGE_CACHED_SITES, json.dumps(state.sites_cache))
+            names = list(state.sites_cache)
+            payload = await asyncio.to_thread(json.dumps, names)
+            await self.storage.set(STORAGE_CACHED_SITES, payload)
         except Exception as e:
             logger.warning("Failed to cache site names: %s", e)
 

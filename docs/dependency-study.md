@@ -738,22 +738,33 @@ execution, not written from memory.
 
 ---
 
-## 14. 2.6.1 (2027-01-01) — startup splash + always-check updates
+## 14. 2.6.1 (2027-01-01) — non-blocking site DB startup + always-check updates
 
-- **Onboarding tap lag / UI freeze:** the shell is now gated on `state.app_ready`. AppShell
-  shows `_startup_splash()` — the tintable brand SVG (`app_icon_image`) with a `ProgressRing`
-  beneath it, no text (same shape as Proot, Colab and Animepahe TV) — until
-  `AppController._startup_load_sites()` finishes `_load_and_cache_sites()`. `app_ready` is
-  seeded from in-memory `state.sites_cache` **before** `_load_saved_state()` (which restores
-  cached site names from storage), so warm reopens skip the splash. Measured on this desktop
-  (compiled-DB cache present): the 31,073-site load takes 8.8–9.5 s total; the compiled DB
-  load runs in `asyncio.to_thread` (7.2–7.6 s) and the synchronous post-processing
-  (`ranked_sites_dict` ×2, observable sites list/tags map, tag census,
-  `build_sites_indices` + save) blocks the event loop for ~0.9 s (heartbeat max gap
-  0.89–0.92 s) on a desktop; on the phone that block was the 2–3 s first-tap delay on
-  onboarding. The splash keeps the client-animated spinner on screen while Python finishes;
-  `_sync_chrome` clears appbar/navigation bar while the splash is up and re-syncs when
-  `app_ready` flips.
+- **Onboarding/UI freeze:** the first 2.6.1 build gated the whole UI behind a startup
+  splash until the site DB finished loading, which held onboarding/Home for up to ~20 s on
+  phone. The splash gate and `state.app_ready` were removed: AppShell now renders
+  onboarding/Home immediately after local state restore (`_load_saved_state` still restores
+  cached site names/counts from storage). `_preload_sites` is scheduled after
+  `page.render`/`page.update`, so the first frame is the real screen and the DB warm-up
+  never gates the UX.
+- **Off-loop load pipeline:** one `_load_sites_snapshot` worker (`asyncio.to_thread`)
+  performs path resolution, compiled-DB load/parse, adult + main `ranked_sites_dict`,
+  unhealthy filter, sorted site names, tags map, popular list, tag census, and
+  `build_sites_indices` + save. Only service pointers and the plain snapshot publish on the
+  main loop, with `sites_version` bumped last. The site collections are in
+  `AppState._PLAIN_FIELDS` (no Flet wrapping/copying of 31k lists/dicts); `sites_loading`
+  and `sites_error` track load status. `json.dumps` of cached site names also runs in a
+  worker thread. Measured on this desktop before the change (compiled-DB cache present):
+  8.8–9.5 s total, of which the compiled DB load was 7.2–7.6 s in a thread and ~0.9 s of
+  synchronous post-processing (heartbeat max gap 0.89–0.92 s) blocked the event loop; the
+  remaining wait is now entirely off-loop. After the change the same load kept the
+  event-loop heartbeat max gap at 0.09 s (the remaining pause is cyclic GC in the worker,
+  reduced from 0.21 s by reusing the read-only site tag objects instead of copying 31k
+  lists).
+- **Loading/retry UX:** SitesScreen renders the cached list immediately when available,
+  shows Loading networks while a load is in flight, and shows a Retry button when a load
+  fails. A scan started before the database is ready waits on the in-flight load while
+  Results keeps showing Initializing.
 - **Automatic update checks:** parity with Proot commit `6d7da7c` ("always-check updates"):
   `check_for_updates` runs on start (existing), on `RESUME`/`SHOW` (`_on_lifecycle_change`,
   scheduled before the connectivity probe) and on connectivity restore

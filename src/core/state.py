@@ -16,7 +16,21 @@ logger = logging.getLogger("state")
 class AppState:
     # Fields that are read on render but must never be deep-wrapped or
     # notify on every write (10k-row snapshots, per-tap selections).
-    _PLAIN_FIELDS = frozenset({"results_cache", "enrichments", "selected_sites"})
+    # Site database collections are published as one plain snapshot from
+    # the worker load and invalidated by the observable ``sites_version``
+    # counter, so Flet never copies/wraps 31k names and tag lists.
+    _PLAIN_FIELDS = frozenset(
+        {
+            "results_cache",
+            "enrichments",
+            "selected_sites",
+            "sites_cache",
+            "sites_tags_map",
+            "sites_tag_index",
+            "sites_popular",
+            "sites_all_tags",
+        }
+    )
 
     def __setattr__(self, name, value):
         if name in AppState._PLAIN_FIELDS:
@@ -58,9 +72,6 @@ class AppState:
     is_searching: bool = False
     is_first_launch: bool = True
     has_accepted_terms: bool = False
-    # Startup gate: AppShell shows the icon + spinner splash until the site
-    # database load finishes (see AppController._startup_load_sites).
-    app_ready: bool = False
     # Device connectivity (ft.Connectivity service). Only the connectivity
     # handlers in main.py mutate this — UI gates (offline banner, search
     # gate) re-render reactively when it flips.
@@ -232,6 +243,11 @@ class AppState:
     # Bumped after every successful site-database load so screens
     # subscribed to it (e.g. SitesScreen) re-render when names arrive.
     sites_version: int = 0
+    # True while the database load is running in its worker thread; the
+    # Sites screen uses it to distinguish loading from a failed/empty load.
+    sites_loading: bool = False
+    # User-facing load failure message; empty when no load has failed.
+    sites_error: str = ""
     # Warm copy of site names persisted to storage — lets the Sites
     # screen render before (or if) a fresh load finishes.
     sites_cache: list | None = None
@@ -300,6 +316,7 @@ class AppState:
         self.target_results = {}
         self.sites_cache = []
         self.sites_tags_map = {}
+        self.sites_tag_index = {}
         self.sites_popular = []
         self.sites_all_tags = []
         self.email_results = []

@@ -4,7 +4,7 @@ current APP_VERSION in sync when bumping (guarded by tests)."""
 
 CHANGELOG: dict[str, str] = {
     "2.6.1": (
-        "• The app now shows its icon and a spinner while loading, so first-run onboarding and every screen respond immediately\n"
+        "• The app now opens immediately while the site database loads in the background, so onboarding and every screen stay responsive\n"
         "• Update checks run on every app open, resume and reconnect, so a new release is offered without pressing Check for Updates\n"
     ),
     "2.6.0": (

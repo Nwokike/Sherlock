@@ -855,6 +855,167 @@ def _run_maigret_worker_thread(
         worker_loop.close()
 
 
+@dataclass
+class _SitesSnapshot:
+    """Plain, fully-built site database data produced off the event loop."""
+
+    db: Any
+    sites_dict: dict[str, Any]
+    total: int
+    sites_cache: list[str]
+    sites_tags_map: dict[str, Any]
+    sites_popular: list[str]
+    sites_all_tags: list[tuple[str, int]]
+    sites_tag_index: dict[str, list[str]] | None
+    adult_sites_total: int
+
+
+def _load_sites_snapshot(
+    *,
+    manifest: str,
+    use_local_db: bool,
+    ignore_exclusions: bool,
+    nsfw_enabled: bool,
+    scan_depth: str,
+    unhealthy: tuple[str, ...],
+    include_tags: tuple[str, ...],
+    exclude_tags: tuple[str, ...],
+) -> _SitesSnapshot:
+    """Load, rank, index and package the Maigret database in a worker thread.
+
+    The function reads only its arguments and local files; it never touches
+    Flet or observable state, so the UI event loop stays free while the
+    multi-second parse, ranking and index build run.
+    """
+    from services import cache_service
+    from services.storage_service import get_storage_dir
+
+    logger.info("Loading Maigret site database...")
+    if manifest:
+        path_arg = manifest
+        logger.info("Using custom manifest database: %s", path_arg)
+    elif use_local_db:
+        # Bundled Database ON → the database packaged with this Maigret
+        # release, never an older downloaded copy.
+        path_arg = _resolve_local_db()
+    else:
+        synced_path = get_storage_dir() / "synced_data.json"
+        if synced_path.exists():
+            path_arg = str(synced_path)
+            logger.info("Using synced database: %s", path_arg)
+        else:
+            logger.info("No synced database present — falling back to bundled database")
+            path_arg = _resolve_local_db()
+
+    # Layer-1 cache: reuse the pickled database when the source manifest is
+    # unchanged (hybrid mtime-then-SHA256 validation in cache_service). Falls
+    # back to a full parse on any miss.
+    cached = cache_service.try_load_compiled_db(path_arg)
+    if cached is not None:
+        db = cached
+    else:
+        db = MaigretDatabase().load_from_path(path_arg)
+        cache_service.save_compiled_db(path_arg, db)
+
+    # Build sites dict according to NSFW & exclusion settings and scan depth
+    from core.constants import depth_limit
+
+    # Maigret has no `nsfw` tag. Its adult tag is `porn`, so that is
+    # the only honest thing to filter.
+    excluded_tags = [] if nsfw_enabled else ["porn"]
+    include = [tag for tag in include_tags if tag]
+    user_excluded = [tag for tag in exclude_tags if tag]
+    excluded_tags.extend(
+        tag
+        for tag in user_excluded
+        if tag.lower() not in {existing.lower() for existing in excluded_tags}
+    )
+
+    # Adult census over the sites a username scan can actually reach
+    # (enabled, username-typed), not every porn-tagged DB entry.
+    try:
+        adult_sites = db.ranked_sites_dict(
+            disabled=ignore_exclusions,
+            excluded_tags=user_excluded,
+            tags=["porn"],
+            id_type="username",
+        )
+        adult_sites_total = len(adult_sites)
+    except Exception as exc:
+        logger.warning("Adult tag census failed: %s", exc)
+        adult_sites_total = 0
+
+    top_limit = depth_limit(scan_depth)
+    ranking_args = {
+        "disabled": ignore_exclusions,
+        "excluded_tags": excluded_tags,
+        "id_type": "username",
+    }
+    if include:
+        ranking_args["tags"] = include
+    # `None` = the whole loaded database: use maigret's own default
+    # (no sentinel literal) instead of a huge top value.
+    if top_limit is not None:
+        ranking_args["top"] = top_limit
+    sites_dict = db.ranked_sites_dict(**ranking_args)
+
+    # P3-6: drop sites the sampled DB-health panel flagged on the last run
+    # (persisted by the controller, cleared by a healthy run).
+    unhealthy_lower = {n.lower() for n in unhealthy}
+    if unhealthy_lower:
+        removed = sum(1 for k in sites_dict if k.lower() in unhealthy_lower)
+        if removed:
+            sites_dict = {
+                k: v for k, v in sites_dict.items() if k.lower() not in unhealthy_lower
+            }
+            logger.info("DB health: excluding %d flagged site(s)", removed)
+
+    names = sorted(sites_dict.keys(), key=str.lower)
+    # Ranked top slice for the "Top-ranked" preset — derived from the live
+    # ordering, never a hardcoded list of site names and never truncated to
+    # an arbitrary count.
+    popular = list(sites_dict)
+    # Full tag census: Sites chips are generated from the database itself
+    # (categories, niches and country codes alike). Site tag collections are
+    # read-only after load, so reuse them instead of allocating 31k copies
+    # (that copying also pushed Python's cyclic GC into a stop-the-world
+    # pause on the UI thread during a background load).
+    tags_map: dict[str, Any] = {}
+    tag_counts: dict[str, int] = {}
+    for name, site_obj in sites_dict.items():
+        site_tags = getattr(site_obj, "tags", None) or ()
+        tags_map[name] = site_tags
+        for tag in site_tags:
+            key = str(tag).strip()
+            if key:
+                tag_counts[key] = tag_counts.get(key, 0) + 1
+    all_tags = sorted(
+        tag_counts.items(), key=lambda item: (-item[1], item[0].lower())
+    )
+
+    # Layer-5 cache: inverted tag -> names index so SitesScreen chip
+    # filtering is an O(1) bucket lookup instead of an O(N) scan.
+    try:
+        indices = cache_service.build_sites_indices(sites_dict)
+        cache_service.save_sites_indices(indices)
+        tag_index = indices["by_tag"]
+    except Exception as exc:
+        logger.warning("Failed to build site tag index: %s", exc)
+        tag_index = None
+
+    return _SitesSnapshot(
+        db=db,
+        sites_dict=sites_dict,
+        total=len(sites_dict),
+        sites_cache=names,
+        sites_tags_map=tags_map,
+        sites_popular=popular,
+        sites_all_tags=all_tags,
+        sites_tag_index=tag_index,
+        adult_sites_total=adult_sites_total,
+    )
+
+
 class SherlockService:
     """Runs high-performance username OSINT searches powered by the live Maigret database."""
 
@@ -876,14 +1037,9 @@ class SherlockService:
     def is_available(self) -> bool:
         return _MAIGRET_AVAILABLE
 
-    async def load_sites(self, force: bool = False) -> int:
-        """Load site database. Returns total number of sites available."""
-        if not _MAIGRET_AVAILABLE:
-            return 0
-
-        from core.state import state
-
-        config = (
+    @staticmethod
+    def _site_load_config(state) -> tuple:
+        return (
             state.custom_manifest.strip() if state.custom_manifest else "",
             state.use_local_db,
             state.ignore_exclusions,
@@ -891,6 +1047,15 @@ class SherlockService:
             state.scan_depth,
             tuple(state.unhealthy_sites or ()),
         )
+
+    async def load_sites(self, force: bool = False) -> int:
+        """Load site database. Returns total number of sites available."""
+        if not _MAIGRET_AVAILABLE:
+            return 0
+
+        from core.state import state
+
+        config = self._site_load_config(state)
         if not force and self._sites_dict and self._last_config == config:
             return self._total_sites
 
@@ -899,7 +1064,12 @@ class SherlockService:
             # this task waited for the lock.
             if not force and self._sites_dict and self._last_config == config:
                 return self._total_sites
-            return await self._load_sites_unlocked(force)
+            state.sites_loading = True
+            state.sites_error = ""
+            try:
+                return await self._load_sites_unlocked(force)
+            finally:
+                state.sites_loading = False
 
     async def _load_sites_unlocked(self, force: bool = False) -> int:
         """Actual database load; callers hold `_load_lock`."""
@@ -908,158 +1078,55 @@ class SherlockService:
 
         from core.state import state
 
-        config = (
-            state.custom_manifest.strip() if state.custom_manifest else "",
-            state.use_local_db,
-            state.ignore_exclusions,
-            state.nsfw_enabled,
-            state.scan_depth,
-            tuple(state.unhealthy_sites or ()),
-        )
-
+        config = self._site_load_config(state)
         if not force and self._sites_dict and self._last_config == config:
             return self._total_sites
 
         try:
-            logger.info("Loading Maigret site database...")
-            from services.storage_service import get_storage_dir
-
-            if state.custom_manifest:
-                path_arg = state.custom_manifest.strip()
-                logger.info("Using custom manifest database: %s", path_arg)
-            elif state.use_local_db:
-                # Bundled Database ON → the database packaged with this
-                # Maigret release, never an older downloaded copy.
-                path_arg = _resolve_local_db()
-            else:
-                synced_path = get_storage_dir() / "synced_data.json"
-                if synced_path.exists():
-                    path_arg = str(synced_path)
-                    logger.info("Using synced database: %s", path_arg)
-                else:
-                    logger.info(
-                        "No synced database present — falling back to bundled database"
-                    )
-                    path_arg = _resolve_local_db()
-
-            def _load_db():
-                # Layer-1 cache: reuse the pickled database when the source
-                # manifest is unchanged (hybrid mtime-then-SHA256 validation
-                # in cache_service). Falls back to a full parse on any miss.
-                from services import cache_service
-
-                cached = cache_service.try_load_compiled_db(path_arg)
-                if cached is not None:
-                    return cached
-                db = MaigretDatabase().load_from_path(path_arg)
-                cache_service.save_compiled_db(path_arg, db)
-                return db
-
-            self._db = await asyncio.to_thread(_load_db)
-
-            # Build sites dict according to NSFW & exclusion settings and scan depth
-            from core.constants import depth_limit
-
-            # Maigret has no `nsfw` tag. Its adult tag is `porn`, so that is
-            # the only honest thing to filter.
-            excluded_tags = [] if state.nsfw_enabled else ["porn"]
-            include_tags = [
-                tag for tag in (getattr(state, "include_tags", None) or []) if tag
-            ]
-            user_excluded = [
-                tag for tag in (getattr(state, "exclude_tags", None) or []) if tag
-            ]
-            excluded_tags.extend(
-                tag for tag in user_excluded if tag.lower() not in {
-                    existing.lower() for existing in excluded_tags
-                }
+            snapshot = await asyncio.to_thread(
+                _load_sites_snapshot,
+                manifest=config[0],
+                use_local_db=config[1],
+                ignore_exclusions=config[2],
+                nsfw_enabled=config[3],
+                scan_depth=config[4],
+                unhealthy=config[5],
+                include_tags=tuple(
+                    tag
+                    for tag in (getattr(state, "include_tags", None) or [])
+                    if tag
+                ),
+                exclude_tags=tuple(
+                    tag
+                    for tag in (getattr(state, "exclude_tags", None) or [])
+                    if tag
+                ),
             )
-
-            # Adult census over the sites a username scan can actually reach
-            # (enabled, username-typed), not every porn-tagged DB entry.
-            try:
-                adult_sites = self._db.ranked_sites_dict(
-                    disabled=state.ignore_exclusions,
-                    excluded_tags=user_excluded,
-                    tags=["porn"],
-                    id_type="username",
-                )
-                state.adult_sites_total = len(adult_sites)
-            except Exception as exc:
-                logger.warning("Adult tag census failed: %s", exc)
-                state.adult_sites_total = 0
-
-            top_limit = depth_limit(state.scan_depth)
-            ranking_args = {
-                "disabled": state.ignore_exclusions,
-                "excluded_tags": excluded_tags,
-                "id_type": "username",
-            }
-            if include_tags:
-                ranking_args["tags"] = include_tags
-            # `None` = the whole loaded database: use maigret's own default
-            # (no sentinel literal) instead of a huge top value.
-            if top_limit is not None:
-                ranking_args["top"] = top_limit
-            sites_dict = self._db.ranked_sites_dict(**ranking_args)
-            # P3-6: drop sites the sampled DB-health panel flagged on the
-            # last run (persisted by the controller, cleared by a healthy run).
-            unhealthy = {
-                n.lower() for n in (state.unhealthy_sites or [])
-            }
-            if unhealthy:
-                removed = sum(1 for k in sites_dict if k.lower() in unhealthy)
-                if removed:
-                    sites_dict = {
-                        k: v for k, v in sites_dict.items() if k.lower() not in unhealthy
-                    }
-                    logger.info(
-                        "DB health: excluding %d flagged site(s)", removed
-                    )
-            self._sites_dict = sites_dict
-            self._total_sites = len(sites_dict)
-            self._last_config = config
-
-            # Populate reactive state
-            state.sites_total = self._total_sites
-            state.sites_cache = sorted(sites_dict.keys(), key=str.lower)
-            state.sites_tags_map = {
-                k: list(getattr(v, "tags", [])) for k, v in sites_dict.items()
-            }
-            # Ranked top slice for the "Top-ranked" preset — derived from the
-            # live ordering, never a hardcoded list of site names and never
-            # truncated to an arbitrary count.
-            state.sites_popular = list(sites_dict)
-            # Full tag census: Sites chips are generated from the database
-            # itself (categories, niches and country codes alike).
-            tag_counts: dict[str, int] = {}
-            for site_obj in sites_dict.values():
-                for tag in getattr(site_obj, "tags", []) or []:
-                    key = str(tag).strip()
-                    if key:
-                        tag_counts[key] = tag_counts.get(key, 0) + 1
-            state.sites_all_tags = sorted(
-                tag_counts.items(), key=lambda item: (-item[1], item[0].lower())
-            )
-            state.sites_version += 1
-
-            # Layer-5 cache: inverted tag -> names index so SitesScreen chip
-            # filtering is an O(1) bucket lookup instead of an O(N) scan.
-            try:
-                from services import cache_service
-
-                indices = cache_service.build_sites_indices(sites_dict)
-                cache_service.save_sites_indices(indices)
-                state.sites_tag_index = indices["by_tag"]
-            except Exception as exc:
-                logger.warning("Failed to build site tag index: %s", exc)
-                state.sites_tag_index = None
-
-            logger.info("Loaded %d Maigret sites", self._total_sites)
-            return self._total_sites
         except Exception as e:
             logger.error("Failed to load site database: %s", e)
+            state.sites_error = "Couldn't load the site database. Tap Retry to try again."
             return 0
+
+        # Install service pointers and the plain state snapshot on the main
+        # loop. Plain site fields skip Flet's observable wrapping/copying, and
+        # bumping sites_version last re-renders subscribed screens once with
+        # the complete snapshot.
+        self._db = snapshot.db
+        self._sites_dict = snapshot.sites_dict
+        self._total_sites = snapshot.total
+        self._last_config = config
+
+        state.sites_total = snapshot.total
+        state.sites_cache = snapshot.sites_cache
+        state.sites_tags_map = snapshot.sites_tags_map
+        state.sites_popular = snapshot.sites_popular
+        state.sites_all_tags = snapshot.sites_all_tags
+        state.adult_sites_total = snapshot.adult_sites_total
+        state.sites_tag_index = snapshot.sites_tag_index
+        state.sites_version += 1
+        state.sites_error = ""
+        logger.info("Loaded %d Maigret sites", self._total_sites)
+        return self._total_sites
 
     async def search(
         self,

@@ -218,7 +218,9 @@ def SitesScreen() -> Control:
 
     items = []
     filtered_names: list[tuple[str, bool]] = []
-    for name, is_checked in sorted(checked_states.items(), key=lambda item: item[0].lower()):
+    # checked_states preserves the sorted order built above; avoid re-sorting
+    # 31k names on every partial-row render/scroll.
+    for name, is_checked in checked_states.items():
         if query and query not in name.lower():
             continue
         if selected_tag != "all":
@@ -390,15 +392,41 @@ def SitesScreen() -> Control:
         alignment=ft.Alignment.CENTER,
     )
 
+    def _retry_load(_e=None):
+        asyncio.create_task(controller.refresh_sites())
+
     if not checked_states:
-        body = ft.Container(
-            content=EmptyState(
-                title="Loading networks...",
-                message="Fetching the social network database.",
-                icon=ft.Icons.HUB_ROUNDED,
-            ),
-            expand=True,
-        )
+        if state.sites_loading or (not state.sites_error and not state.sites_version):
+            body = ft.Container(
+                content=EmptyState(
+                    title="Loading networks...",
+                    message="Fetching the social network database.",
+                    icon=ft.Icons.HUB_ROUNDED,
+                ),
+                expand=True,
+            )
+        elif state.sites_error:
+            body = ft.Container(
+                content=EmptyState(
+                    title="Couldn't load networks",
+                    message=state.sites_error,
+                    icon=ft.Icons.CLOUD_OFF_ROUNDED,
+                    action_label="Retry",
+                    on_action=_retry_load,
+                ),
+                expand=True,
+            )
+        else:
+            body = ft.Container(
+                content=EmptyState(
+                    title="No networks found",
+                    message="The active site database is empty.",
+                    icon=ft.Icons.SEARCH_OFF_ROUNDED,
+                    action_label="Retry",
+                    on_action=_retry_load,
+                ),
+                expand=True,
+            )
     elif not filtered_names:
         filter_msg = (
             f'No networks match "{debounced_query}"'

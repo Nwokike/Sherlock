@@ -8,6 +8,7 @@ CHANGELOG: dict[str, str] = {
         "• Flet 1.2.3 upgrade: new Android/desktop runtime, smoother dialogs and Back handling, faster file operations, and Search now sends the keyboard's Search action\n"
         "• Banner ads replaced with native Medium and Small ads styled to match Sherlock, with no glass frames; settings, home, results, history, and site selection each use the right size, and interstitials run on Flet Ads 1.2's AdPreloader\n"
         "• Bundled Database now truly selects the database packaged with Maigret 0.6.8; Update Site Database switches to the downloaded copy\n"
+        "• Scans now show Initializing until the first result lands instead of a frozen 0/N\n"
         "• Build 18: Android builds move to JDK 21; Windows installer metadata follows Flet's recommended setup\n"
     ),
     "2.5.1": (

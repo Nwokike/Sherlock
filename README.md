@@ -27,8 +27,6 @@
 | 🎩 **Linux (Fedora/RHEL)** | [![Linux RPM](https://img.shields.io/badge/Download_Linux_RPM-E91E63?style=flat-square&logo=redhat&logoColor=white)](https://github.com/Nwokike/Sherlock/releases/latest/download/Sherlock_x86_64.rpm) | Desktop package tailored for Fedora, openSUSE, RHEL & CentOS |
 | 📦 **Linux (Universal Portable)** | [![Linux TAR.GZ](https://img.shields.io/badge/Download_Linux_TAR.GZ-9C27B0?style=flat-square&logo=linux&logoColor=white)](https://github.com/Nwokike/Sherlock/releases/latest/download/Sherlock_linux_x86_64.tar.gz) | Universal standalone portable archive for Arch, Alpine, Steam Deck & all distros |
 
-> **Windows signing note:** Flet does not sign Windows builds or create MSI/MSIX installers. Sherlock's Windows setup is an unsigned Inno Setup installer (Flet's recommended packaging flow), so SmartScreen may show **Windows protected your PC** → **More info** → **Run anyway**. Removing that prompt requires a CA-issued code-signing certificate and signing with `signtool`.
-
 ### Android Architecture Build Splits
 
 | Variant | Download | Notes |
@@ -216,7 +214,7 @@ Notes for contributors:
 - CI gates every build: version-consistency, ruff, offline tests, AdMob ID guard,
   artifact size report, and APK prune verification (`.github/workflows/build-all.yml`).
 - Android builds require **JDK 21** (Flet 1.2 / AGP 9.3); Windows packaging follows
-  Flet's recommended Inno Setup flow and remains unsigned.
+  Flet's recommended Inno Setup flow.
 - `version.json` (in-app update notes) may be held back from the repo until the
   Play Store upload ships — CI prints a NOTICE for that state and only fails on
   drift that would break users.

@@ -700,15 +700,10 @@ execution, not written from memory.
   `STORAGE_LOCAL_DB="false"`.
 - Clean install kept (no `maigret[pdf]`); app reports remain on its separate `reportlab`.
 
-### Windows packaging and signing (Flet 1.2.3)
+### Windows packaging (Flet 1.2.3)
 
-- Flet's current Windows guide confirms `flet build windows` leaves a self-contained folder,
-  recommends Inno Setup (6.6+), and documents that **Flet does not sign Windows apps, create
-  MSI/MSIX installers, or provide built-in Windows signing**. A self-signed cert does not
-  remove SmartScreen; a CA certificate (hardware token or cloud signing) with `signtool` is
-  required, and SmartScreen reputation still applies (EV certs no longer skip it). Microsoft
-  Store MSIX is the only Flet-described path that avoids a user-supplied cert. The repo
-  stays on unsigned Inno Setup per owner decision.
+- Flet's current Windows guide confirms `flet build windows` leaves a self-contained folder
+  and recommends Inno Setup (6.6+).
 - Official installer script pattern adopted: extract `ProductName` and `ProductVersion` from
   the built exe via `GetStringFileInfo`, strip `+build` for `AppVersion`, set
   `VersionInfoVersion` from `GetVersionNumbersString`, plus explicit VersionInfo fields,

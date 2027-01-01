@@ -3,6 +3,10 @@ date — works fully offline. One line per release; keep the entry for the
 current APP_VERSION in sync when bumping (guarded by tests)."""
 
 CHANGELOG: dict[str, str] = {
+    "2.6.1": (
+        "• The app now shows its icon and a spinner while loading, so first-run onboarding and every screen respond immediately\n"
+        "• Update checks run on every app open, resume and reconnect, so a new release is offered without pressing Check for Updates\n"
+    ),
     "2.6.0": (
         "• Maigret 0.6.8: 32,000+ live sites, upstream false-positive fixes, and confidence badges on claimed profiles\n"
         "• Flet 1.2.3 upgrade: new Android/desktop runtime, smoother dialogs and Back handling, faster file operations, and Search now sends the keyboard's Search action\n"

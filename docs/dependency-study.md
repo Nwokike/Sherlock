@@ -735,3 +735,28 @@ execution, not written from memory.
   is empty or a Google test ID.
 - Deferred until after Play Store approval: `version.json` publish and the awesome-flutter
   PR updating the listed site count/changelog to 32k+.
+
+---
+
+## 14. 2.6.1 (2027-01-01) — startup splash + always-check updates
+
+- **Onboarding tap lag / UI freeze:** the shell is now gated on `state.app_ready`. AppShell
+  shows `_startup_splash()` — the tintable brand SVG (`app_icon_image`) with a `ProgressRing`
+  beneath it, no text (same shape as Proot, Colab and Animepahe TV) — until
+  `AppController._startup_load_sites()` finishes `_load_and_cache_sites()`. `app_ready` is
+  seeded from in-memory `state.sites_cache` **before** `_load_saved_state()` (which restores
+  cached site names from storage), so warm reopens skip the splash. Measured on this desktop
+  (compiled-DB cache present): the 31,073-site load takes 8.8–9.5 s total; the compiled DB
+  load runs in `asyncio.to_thread` (7.2–7.6 s) and the synchronous post-processing
+  (`ranked_sites_dict` ×2, observable sites list/tags map, tag census,
+  `build_sites_indices` + save) blocks the event loop for ~0.9 s (heartbeat max gap
+  0.89–0.92 s) on a desktop; on the phone that block was the 2–3 s first-tap delay on
+  onboarding. The splash keeps the client-animated spinner on screen while Python finishes;
+  `_sync_chrome` clears appbar/navigation bar while the splash is up and re-syncs when
+  `app_ready` flips.
+- **Automatic update checks:** parity with Proot commit `6d7da7c` ("always-check updates"):
+  `check_for_updates` runs on start (existing), on `RESUME`/`SHOW` (`_on_lifecycle_change`,
+  scheduled before the connectivity probe) and on connectivity restore
+  (`_on_connectivity_change` offline→online), with no throttle.
+- Version **2.6.1 / build 19**; `version.json` stays at 2.6.0/build 18 until Play approves
+  2.6.1 (repo policy).

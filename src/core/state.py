@@ -58,6 +58,9 @@ class AppState:
     is_searching: bool = False
     is_first_launch: bool = True
     has_accepted_terms: bool = False
+    # Startup gate: AppShell shows the icon + spinner splash until the site
+    # database load finishes (see AppController._startup_load_sites).
+    app_ready: bool = False
     # Device connectivity (ft.Connectivity service). Only the connectivity
     # handlers in main.py mutate this — UI gates (offline banner, search
     # gate) re-render reactively when it flips.

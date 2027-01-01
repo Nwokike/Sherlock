@@ -530,6 +530,12 @@ class AppController:
         # (Flet Page.get_package_info) before anything reads a version.
         await self._load_package_info()
 
+        # Warm reopen (the process kept the site list in memory): skip the
+        # splash. Cold start leaves this False so AppShell paints the icon +
+        # spinner while the site database loads (before _load_saved_state
+        # restores the cached site-name list from storage).
+        state.app_ready = bool(state.sites_cache)
+
         # Load saved state
         await self._load_saved_state()
         self._select_resume_surface()
@@ -541,9 +547,8 @@ class AppController:
 
         self.page.run_task(_consent_and_preload)
 
-        # Load sites if sherlock is available
-        if self.sherlock_service.is_available:
-            self.page.run_task(self._load_and_cache_sites)
+        # Load sites behind the startup splash, then reveal the shell.
+        self.page.run_task(self._startup_load_sites)
 
         # Check for remote updates / announcements in background
         self.page.run_task(self.check_for_updates)
@@ -998,12 +1003,28 @@ class AppController:
         except Exception as e:
             logger.warning("Settings load failed: %s", e)
 
+    async def _startup_load_sites(self) -> None:
+        """Load the site database behind the startup splash, then reveal the shell.
+
+        The synchronous post-parse work (observable sites list, tag census,
+        site indices) runs on the event loop, so ordinary screens would freeze
+        while it runs. The client animates the splash spinner meanwhile; a
+        load failure still reveals the shell.
+        """
+        try:
+            if self.sherlock_service and self.sherlock_service.is_available:
+                await self._load_and_cache_sites()
+        except Exception as exc:
+            logger.exception("Startup site load failed: %s", exc)
+        finally:
+            state.app_ready = True
+
     async def _load_and_cache_sites(self) -> None:
         """Load the site database, publish to state, and warm the cache.
 
         Wraps `SherlockService.load_sites` so the controller (not the
         service) owns persistence. Call sites:
-        - app startup (page.run_task)
+        - app startup (`_startup_load_sites`, behind the splash)
         - `refresh_sites` (used by Settings after manifest/DB changes)
         """
         if not self.sherlock_service:
@@ -2814,6 +2835,7 @@ class AppController:
         elif not was_online and state.is_online:
             logger.info("Connectivity restored")
             self._show_snack(MSG_ONLINE)
+            self.page.run_task(self.check_for_updates)
 
     async def _on_lifecycle_change(self, e: ft.AppLifecycleStateChangeEvent) -> None:
         """Track foreground visibility and re-probe on resume."""
@@ -2831,6 +2853,8 @@ class AppController:
             logger.debug("notification visibility update failed: %s", exc)
         if background:
             return
+        if e.state in (ft.AppLifecycleState.RESUME, ft.AppLifecycleState.SHOW):
+            self.page.run_task(self.check_for_updates)
         if not self.connectivity:
             return
         try:

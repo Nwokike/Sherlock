@@ -1716,7 +1716,7 @@ wheels = [
 
 [[package]]
 name = "sherlock"
-version = "2.6.0"
+version = "2.6.1"
 source = { virtual = "." }
 dependencies = [
     { name = "anyio" },

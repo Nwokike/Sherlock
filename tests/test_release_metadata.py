@@ -43,8 +43,13 @@ def test_release_metadata_constraints_are_preserved():
     workflow = (ROOT / ".github" / "workflows" / "build-all.yml").read_text()
     assert workflow.count("java-version: 21") == 2
     assert "AD_NATIVE_UNIT_ID" in workflow
-    assert "GetStringFileInfo" in workflow
-    assert "VersionInfoCompany=Kiri" in workflow
+    assert "installer.iss" in workflow
+
+    # The Windows installer metadata lives in the checked-in Inno Setup script
+    # (Flet layout) rather than being generated inline in the workflow.
+    installer = (ROOT / "installer.iss").read_text()
+    assert "GetStringFileInfo" in installer
+    assert "VersionInfoCompany=Kiri" in installer
 
 
 def test_version_json_matches_or_trails_the_app():

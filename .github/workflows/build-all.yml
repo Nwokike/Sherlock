@@ -297,6 +297,8 @@ jobs:
     env:
       BUILD_VERSION: ${{ needs.resolve-version.outputs.BUILD_VERSION }}
       BUILD_NUMBER: ${{ needs.resolve-version.outputs.BUILD_NUMBER }}
+      WINDOWS_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
+      WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -310,110 +312,41 @@ jobs:
         shell: bash
         run: du -sh build/windows 2>/dev/null || true; ls -l build/windows/sherlock.exe 2>/dev/null || true; ls -l build/flutter/windows/runner/resources/app_icon.ico 2>/dev/null || true
 
-      - name: Build Windows Installer (Inno Setup)
+      - name: Sign Windows binaries (optional)
+        if: ${{ env.WINDOWS_CERTIFICATE_BASE64 != '' }}
+        shell: pwsh
         run: |
-          $IssContent = @'
-          #define AppExe "sherlock.exe"
-          #define BuildDir "build\windows"
-          #define AppExePath AddBackslash(SourcePath) + BuildDir + "\" + AppExe
-          #if !FileExists(AppExePath)
-            #error AppExe is not in BuildDir: run "flet build windows" first, or fix the values above.
-          #endif
-          #define AppName GetStringFileInfo(AppExePath, "ProductName")
-          #define FullVersion GetStringFileInfo(AppExePath, "ProductVersion")
-          #define AppVersion Copy(FullVersion, 1, Pos("+", FullVersion + "+") - 1)
+          $certPath = Join-Path $env:RUNNER_TEMP "sherlock_windows_cert.pfx"
+          [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env.WINDOWS_CERTIFICATE_BASE64))
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { throw "signtool.exe not found: install the Windows SDK" }
+          $unsigned = @(Get-ChildItem "build\windows" -Recurse -Include *.exe,*.dll,*.pyd | Where-Object { (Get-AuthenticodeSignature $_.FullName).Status -eq "NotSigned" })
+          for ($i = 0; $i -lt $unsigned.Count; $i += 50) {
+            $end = [Math]::Min($i + 49, $unsigned.Count - 1)
+            $files = @($unsigned[$i..$end] | ForEach-Object { $_.FullName })
+            & $signtool.FullName sign /fd SHA256 /f $certPath /p $env:WINDOWS_CERTIFICATE_PASSWORD /tr http://timestamp.digicert.com /td SHA256 @files
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed for Windows binaries" }
+          }
+          Remove-Item $certPath -Force
 
-          [Setup]
-          AppId={{00B37D31-0BA4-4DAD-88C1-2F53F1154BBE}}
-          AppName={#AppName}
-          AppVersion={#AppVersion}
-          AppPublisher=Kiri
-          AppPublisherURL=https://kiri.ng
-          AppSupportURL=https://kiri.ng/support
-          AppUpdatesURL=https://kiri.ng/updates
-          AppCopyright=Copyright (C) 2026 Kiri
-          VersionInfoCompany=Kiri
-          VersionInfoDescription={#AppName}
-          VersionInfoProductName={#AppName}
-          VersionInfoProductVersion={#AppVersion}
-          VersionInfoVersion={#GetVersionNumbersString(AppExePath)}
-          UninstallDisplayName={#AppName}
-          DefaultDirName={autopf}\{code:SafeAppName}
-          DefaultGroupName=Sherlock
-          DisableProgramGroupPage=yes
-          OutputDir=build\installer
-          OutputBaseFilename=Sherlock_Setup
-          Compression=lzma2
-          SolidCompression=yes
-          WizardStyle=modern dynamic
-          ArchitecturesAllowed=x64compatible
-          ArchitecturesInstallIn64BitMode=x64compatible
-          PrivilegesRequired=lowest
-          PrivilegesRequiredOverridesAllowed=dialog
-          SetupIconFile=build\flutter\windows\runner\resources\app_icon.ico
-          UninstallDisplayIcon={app}\{#AppExe}
-          CloseApplications=yes
-          AppMutex=Sherlock_Mutex
-
-          [InstallDelete]
-          Type: filesandordirs; Name: "{app}\app"; Check: IsUpgrade
-          Type: filesandordirs; Name: "{app}\data"; Check: IsUpgrade
-          Type: filesandordirs; Name: "{app}\DLLs"; Check: IsUpgrade
-          Type: filesandordirs; Name: "{app}\Lib"; Check: IsUpgrade
-          Type: filesandordirs; Name: "{app}\site-packages"; Check: IsUpgrade
-          Type: files; Name: "{app}\*.dll"; Check: IsUpgrade
-
-          [Files]
-          Source: "{#BuildDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-
-          [Icons]
-          Name: "{group}\{code:SafeAppName}"; Filename: "{app}\{#AppExe}"
-          Name: "{autodesktop}\{code:SafeAppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
-
-          [Tasks]
-          Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-
-          [Run]
-          Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
-
-          [Code]
-          function SafeAppName(Param: String): String;
-          var
-            I: Integer;
-          begin
-            Result := '{#StringChange(AppName, "'", "''")}';
-            for I := Length(Result) downto 1 do
-              if Pos(Result[I], '\/:*?"<>|') > 0 then
-                Delete(Result, I, 1);
-          end;
-
-          function IsUpgrade: Boolean;
-          begin
-            Result := CompareText(RemoveBackslash(WizardForm.PrevAppDir), RemoveBackslash(WizardDirValue)) = 0;
-          end;
-
-          function NextButtonClick(CurPageID: Integer): Boolean;
-          var
-            Rec: TFindRec;
-          begin
-            Result := True;
-            if (CurPageID = wpSelectDir) and not IsUpgrade and FindFirst(AddBackslash(WizardDirValue) + '*', Rec) then
-            try
-              repeat
-                if (Rec.Name <> '.') and (Rec.Name <> '..') then
-                begin
-                  SuppressibleMsgBox(WizardDirValue + ' already contains files. Choose an empty or new folder.', mbError, MB_OK, IDOK);
-                  Result := False;
-                  Break;
-                end;
-              until not FindNext(Rec);
-            finally
-              FindClose(Rec);
-            end;
-          end;
-          '@
-          Set-Content -Path "installer.iss" -Value $IssContent -Encoding UTF8
-          iscc installer.iss
+      - name: Build Windows Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
+          $isccArgs = @("installer.iss")
+          $certPath = $null
+          if ($env:WINDOWS_CERTIFICATE_BASE64) {
+            $certPath = Join-Path $env:RUNNER_TEMP "sherlock_windows_cert.pfx"
+            [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env.WINDOWS_CERTIFICATE_BASE64))
+            $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+            if (-not $signtool) { throw "signtool.exe not found: install the Windows SDK" }
+            $signCmd = '"' + $signtool.FullName + '" sign /fd SHA256 /f "' + $certPath + '" /p "' + $env:WINDOWS_CERTIFICATE_PASSWORD + '" /tr http://timestamp.digicert.com /td SHA256 $f'
+            $isccArgs = @("/DSigned", "/Smysign=$signCmd", "installer.iss")
+          }
+          & $iscc @isccArgs
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+          if ($certPath -and (Test-Path $certPath)) { Remove-Item $certPath -Force }
 
       - name: Upload directly to GitHub Release
         if: github.event_name != 'pull_request'

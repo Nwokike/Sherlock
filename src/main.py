@@ -518,6 +518,11 @@ class AppController:
         # Init services
         self.storage = get_storage(self.page)
         self.ad_service = AdService(self.page)
+        # Fresh page session: old pooled NativeAd controls belong to the
+        # previous page and must never be reused after activity recreation.
+        from components.native_ad import clear_ad_pool
+
+        clear_ad_pool()
         # Engines are process-global: a recreated page must be able to see
         # and cancel a scan started by the previous page.
         self.sherlock_service = registry.sherlock_service()

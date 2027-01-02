@@ -312,6 +312,9 @@ class AdService:
         if preloader is not None:
             self.preloader = None
             _release_service(self.page.services, preloader)
+        from components.native_ad import clear_ad_pool
+
+        clear_ad_pool()
 
 
 def _release_service(services: list, item) -> None:

@@ -6,6 +6,8 @@ CHANGELOG: dict[str, str] = {
     "2.6.1": (
         "• The app now opens immediately while the site database loads in the background, so onboarding and every screen stay responsive\n"
         "• Update checks run on every app open, resume and reconnect, so a new release is offered without pressing Check for Updates\n"
+        "• Lists now show native ads inline after every 10 items (History every 5, with one ad on short lists) instead of a pinned bottom ad\n"
+        "• Large result lists reuse unchanged rows and only refresh when the visible window changes, keeping live scans responsive\n"
     ),
     "2.6.0": (
         "• Maigret 0.6.8: 32,000+ live sites, upstream false-positive fixes, and confidence badges on claimed profiles\n"

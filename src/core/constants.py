@@ -151,6 +151,11 @@ def clamp_range(value: int, bounds: tuple[int, int]) -> int:
 # ads cleanly (the builder returns a zero-size control); release-tag CI
 # blocks tagging while this is empty or still a Google test unit.
 AD_NATIVE_UNIT_ID = "ca-app-pub-5679949845754640/8204587054"
+# Inline list cadence: Results and Sites use every 10; History mirrors DDGS
+# (every 5). Short lists still get one ad after their last row; empty lists
+# keep a single pinned Small ad.
+AD_LIST_EVERY = 10
+AD_HISTORY_EVERY = 5
 
 # ── Error messages ────────────────────────────────────────────────────
 ERR_NETWORK = "Network error. Check your connection."

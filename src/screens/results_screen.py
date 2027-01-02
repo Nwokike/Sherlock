@@ -12,24 +12,113 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 from typing import NamedTuple
 
 import flet as ft
 from flet import Control
 
-from components.native_ad import build_native_ad
+from components.native_ad import build_native_ad, insert_list_ads
 from components.profile_detail_dialog import show_profile_detail_dialog
 from components.result_card import ResultCard
 from components.stat_card import StatCard
 from core import tokens
-from core.constants import MODE_EMAIL, MODE_PHONE
+from core.constants import AD_LIST_EVERY, MODE_EMAIL, MODE_PHONE
 from core.theme import AppColors
 from hooks.use_debounce import use_debounce
 from state.app_state import AppStateCtx
 from state.controller_ctx import ControllerMethodsCtx
 
 logger = logging.getLogger("ResultsScreen")
+
+
+def _username_row_key(r) -> str:
+    return "u:" + repr(
+        (
+            str(getattr(r, "site_name", "") or ""),
+            str(getattr(r, "target", "") or ""),
+            str(getattr(r, "url_user", "") or getattr(r, "url_main", "") or ""),
+        )
+    )
+
+
+def _email_row_key(r) -> str:
+    return "e:" + repr(
+        (
+            str(r.get("name", "") or ""),
+            str(r.get("domain", "") or ""),
+            str(r.get("method", "") or ""),
+        )
+    )
+
+
+def _phone_row_key(r) -> str:
+    return "p:" + repr(
+        (
+            str(getattr(r, "platform", "") or ""),
+            str(getattr(r, "url", "") or ""),
+            str(getattr(r, "category", "") or ""),
+        )
+    )
+
+
+def _email_fallback_rows(state) -> list:
+    return list(state.email_results or [])
+
+
+def _canonical_others(value) -> str:
+    """Stable snapshot of the dynamic `others` payload used on email cards."""
+    if value is None:
+        return ""
+    try:
+        return json.dumps(value, sort_keys=True, default=str, separators=(",", ":"))
+    except Exception:
+        return repr(value)
+
+
+def _email_fallback_signature(state) -> tuple:
+    return tuple(
+        (
+            str(r.get("name", "") or ""),
+            str(r.get("domain", "") or ""),
+            str(r.get("method", "") or ""),
+            r.get("exists"),
+            r.get("rateLimit"),
+            r.get("unavailable"),
+            r.get("frequent_rate_limit"),
+            r.get("emailrecovery"),
+            r.get("phoneNumber"),
+            _canonical_others(r.get("others")),
+        )
+        for r in _email_fallback_rows(state)
+    )
+
+
+def _email_progress_signature(progress) -> tuple:
+    def _rows(rows) -> tuple:
+        return tuple(
+            (
+                str(getattr(r, "name", "") or ""),
+                str(getattr(r, "domain", "") or ""),
+                str(getattr(r, "method", "") or ""),
+                getattr(r, "exists", None),
+                getattr(r, "rate_limit", None),
+                getattr(r, "unavailable", None),
+                getattr(r, "frequent_rate_limit", None),
+                getattr(r, "email_recovery", None),
+                getattr(r, "phone_number", None),
+                _canonical_others(getattr(r, "others", None)),
+            )
+            for r in rows
+        )
+
+    return (
+        _rows(progress.found),
+        _rows(progress.not_found),
+        _rows(progress.rate_limited),
+        _rows(progress.unavailable),
+    )
 
 
 class _UsernameViewData(NamedTuple):
@@ -235,6 +324,10 @@ def _build_result_list(
     *,
     visible_limit: int = 150,
     on_load_more=None,
+    slot_prefix: str = "results",
+    card_cache=None,
+    cache_scope=None,
+    key_fn=None,
 ) -> Control:
     """Shared list builder that renders a first chunk and grows on scroll.
 
@@ -253,10 +346,41 @@ def _build_result_list(
             icon=ft.Icons.SEARCH_OFF_ROUNDED,
         )
 
-    visible = list(items)[:visible_limit]
+    visible = items[:visible_limit]
     shown = len(visible)
     total = len(items)
+
+    keys: list[str] = []
+    used_keys: set[str] = set()
+    for row in visible:
+        base = key_fn(row) if key_fn is not None else str(id(row))
+        candidate = base
+        suffix = 1
+        while candidate in used_keys:
+            candidate = f"{base}#{suffix}"
+            suffix += 1
+        used_keys.add(candidate)
+        keys.append(candidate)
+
+    cached_cards: dict[str, Control] = {}
+    if card_cache is not None and cache_scope is not None:
+        cached = card_cache.get("result_cards")
+        if isinstance(cached, dict) and cached.get("scope") == cache_scope:
+            cached_cards = cached.get("cards") or {}
+
+    cards: list[Control] = []
+    next_cards: dict[str, Control] = {}
+    for row, key in zip(visible, keys, strict=True):
+        card = cached_cards.get(key)
+        if card is None:
+            card = build_card(row, key)
+        next_cards[key] = card
+        cards.append(card)
+    if card_cache is not None and cache_scope is not None:
+        card_cache["result_cards"] = {"scope": cache_scope, "cards": next_cards}
+
     footer = ft.Container(
+        key=f"{slot_prefix}-footer",
         content=ft.Text(
             (
                 f"All {total:,} results shown"
@@ -278,7 +402,14 @@ def _build_result_list(
             on_load_more()
 
     listing = ft.ListView(
-        controls=[build_card(r) for r in visible] + [footer],
+        controls=[
+            *insert_list_ads(
+                cards,
+                slot_prefix=slot_prefix,
+                every=AD_LIST_EVERY,
+            ),
+            footer,
+        ],
         spacing=0,
         expand=True,
         build_controls_on_demand=True,
@@ -312,10 +443,14 @@ def ResultsScreen() -> Control:
         if is_phone_mode
         else (state.email_progress if is_email_mode else state.username_progress)
     )
-    phone_view = _resolve_phone_view_data(state, active_progress)
-    # Typed snapshot for username mode — never dereference the raw
-    # progress object for username rendering (see _resolve_username_view_data).
-    username_view = _resolve_username_view_data(state, active_progress)
+    phone_view = None
+    username_view = None
+    if is_phone_mode:
+        phone_view = _resolve_phone_view_data(state, active_progress)
+    elif not is_email_mode:
+        # Typed snapshot for username mode — never dereference the raw
+        # progress object for username rendering (see _resolve_username_view_data).
+        username_view = _resolve_username_view_data(state, active_progress)
     # Single source of truth for "a scan is live": the mode's own pipeline
     # flag, not progress.is_running (which flips False per-target the moment
     # maigret returns — owner saw Results say 'finished' while the banner
@@ -368,6 +503,11 @@ def ResultsScreen() -> Control:
     def _load_more(total: int) -> None:
         if visible_count < total:
             set_visible_count(min(total, visible_count + 200))
+
+    # Persistent card-control cache shared by the active tab; memo/keying
+    # keeps unchanged rows out of the rebuild path while new rows stream in.
+    card_cache_ref = ft.use_ref({})
+    active_has_items = False
 
     async def _refresh_results(_e=None):
         """Pull-to-refresh: re-run the query currently on screen."""
@@ -534,24 +674,49 @@ def ResultsScreen() -> Control:
                 ]
             )
 
-        registered_items = _filter_by_name(phone_view.registered, _phone_filter_key)
-        not_registered_items = _filter_by_name(
-            phone_view.not_registered, _phone_filter_key
+        def _derive_phone_lists():
+            registered = _filter_by_name(
+                phone_view.registered, _phone_filter_key
+            )
+            not_registered = _filter_by_name(
+                phone_view.not_registered, _phone_filter_key
+            )
+            errors = _filter_by_name(phone_view.errors, _phone_filter_key)
+            skipped = _filter_by_name(phone_view.skipped, _phone_filter_key)
+            if state.sort_results_az:
+                for rows in (
+                    registered,
+                    not_registered,
+                    errors,
+                    skipped,
+                ):
+                    rows.sort(
+                        key=lambda r: (getattr(r, "platform", "") or "").lower()
+                    )
+            return registered, not_registered, errors, skipped
+
+        (
+            registered_items,
+            not_registered_items,
+            phone_error_items,
+            skipped_items,
+        ) = ft.use_memo(
+            _derive_phone_lists,
+            [
+                debounced_filter,
+                state.sort_results_az,
+                state.scan_generation,
+                id(active_progress),
+                len(phone_view.registered),
+                len(phone_view.not_registered),
+                len(phone_view.errors),
+                len(phone_view.skipped),
+            ],
         )
-        phone_error_items = _filter_by_name(phone_view.errors, _phone_filter_key)
-        skipped_items = _filter_by_name(phone_view.skipped, _phone_filter_key)
         total = phone_view.total
         checked = phone_view.checked
-        if state.sort_results_az:
-            for rows in (
-                registered_items,
-                not_registered_items,
-                phone_error_items,
-                skipped_items,
-            ):
-                rows.sort(key=lambda r: (getattr(r, "platform", "") or "").lower())
 
-        def _make_phone_card(r):
+        def _make_phone_card(r, key):
             extra = dict(getattr(r, "extra", {}) or {})
             media = dict(getattr(r, "media", {}) or {})
             return ResultCard(
@@ -566,6 +731,7 @@ def ResultsScreen() -> Control:
                     "reason": getattr(r, "reason", ""),
                 },
                 primary_query=phone_view.phone,
+                key=key,
             )
 
         phone_specs = [
@@ -591,28 +757,31 @@ def ResultsScreen() -> Control:
             ),
         ]
         phone_spec = phone_specs[min(tab_index, len(phone_specs) - 1)]
-        phone_slot = ft.use_memo(
-            lambda: _build_result_list(
-                phone_spec[0],
-                phone_spec[1],
-                phone_spec[2],
-                _make_phone_card,
-                debounced_filter,
-                on_refresh=_refresh_results,
-                visible_limit=visible_count,
-                on_load_more=lambda: _load_more(len(phone_spec[0])),
-            ),
-            [
-                tab_index,
-                debounced_filter,
-                visible_count,
-                len(phone_view.registered),
-                len(phone_view.not_registered),
-                len(phone_view.errors),
-                len(phone_view.skipped),
-                state.sort_results_az,
-            ],
+        phone_cache_scope = (
+            "phone",
+            tab_index,
+            debounced_filter,
+            state.sort_results_az,
+            state.scan_generation,
+            id(active_progress),
+            phone_view.phone,
+            id(phone_view.metadata),
         )
+        phone_slot = _build_result_list(
+            phone_spec[0],
+            phone_spec[1],
+            phone_spec[2],
+            _make_phone_card,
+            debounced_filter,
+            on_refresh=_refresh_results,
+            visible_limit=visible_count,
+            on_load_more=lambda: _load_more(len(phone_spec[0])),
+            slot_prefix=f"results-p-{tab_index}",
+            card_cache=card_cache_ref.current,
+            cache_scope=phone_cache_scope,
+            key_fn=_phone_row_key,
+        )
+        active_has_items = bool(phone_spec[0])
         tabs = ft.Tabs(
             selected_index=tab_index,
             length=4,
@@ -710,49 +879,85 @@ def ResultsScreen() -> Control:
         phone_meta_card = _phone_meta_card(phone_view.metadata)
     elif is_email_mode:
         if active_progress and hasattr(active_progress, "checked_modules"):
-
-            def _to_dict(r):
-                return {
-                    "name": r.name,
-                    "domain": r.domain,
-                    "method": r.method,
-                    "exists": r.exists,
-                    "rateLimit": r.rate_limit,
-                    "unavailable": r.unavailable,
-                    "frequent_rate_limit": r.frequent_rate_limit,
-                    "emailrecovery": r.email_recovery,
-                    "phoneNumber": r.phone_number,
-                    "others": r.others,
-                }
-
-            raw_found = [_to_dict(r) for r in active_progress.found]
-            raw_not_found = [_to_dict(r) for r in active_progress.not_found]
-            raw_rate_limited = [_to_dict(r) for r in active_progress.rate_limited]
-            raw_unavailable = [_to_dict(r) for r in active_progress.unavailable]
-            engine_total = active_progress.total_modules or 0
-            total = engine_total or state.email_total_modules
+            email_dep_state = _email_progress_signature(active_progress)
+            total = (
+                active_progress.total_modules or 0
+            ) or state.email_total_modules
             checked = active_progress.checked_modules
         else:
-            all_email = list(state.email_results) if state.email_results else []
-            raw_found = [
-                r for r in all_email if r.get("exists") and not r.get("rateLimit")
-            ]
-            raw_not_found = [
-                r
-                for r in all_email
-                if not r.get("exists")
-                and not r.get("rateLimit")
-                and not r.get("unavailable")
-            ]
-            raw_rate_limited = [
-                r for r in all_email if r.get("rateLimit") and not r.get("unavailable")
-            ]
-            raw_unavailable = [r for r in all_email if r.get("unavailable")]
-            engine_total = 0
-            total = state.email_total_modules or len(all_email)
-            checked = total if all_email else 0
+            email_dep_state = _email_fallback_signature(state)
+            total = state.email_total_modules or len(state.email_results or [])
+            checked = total if state.email_results else 0
 
-        def _make_email_card(r):
+        def _to_dict(r):
+            if isinstance(r, dict):
+                return dict(r)
+            return {
+                "name": r.name,
+                "domain": r.domain,
+                "method": r.method,
+                "exists": r.exists,
+                "rateLimit": r.rate_limit,
+                "unavailable": r.unavailable,
+                "frequent_rate_limit": r.frequent_rate_limit,
+                "emailrecovery": r.email_recovery,
+                "phoneNumber": r.phone_number,
+                "others": r.others,
+            }
+
+        def _derive_email_lists():
+            if active_progress and hasattr(active_progress, "checked_modules"):
+                raw_f = [_to_dict(r) for r in active_progress.found]
+                raw_nf = [_to_dict(r) for r in active_progress.not_found]
+                raw_rl = [_to_dict(r) for r in active_progress.rate_limited]
+                raw_un = [_to_dict(r) for r in active_progress.unavailable]
+            else:
+                all_email = list(state.email_results) if state.email_results else []
+                raw_f = [
+                    r
+                    for r in all_email
+                    if r.get("exists") and not r.get("rateLimit")
+                ]
+                raw_nf = [
+                    r
+                    for r in all_email
+                    if not r.get("exists")
+                    and not r.get("rateLimit")
+                    and not r.get("unavailable")
+                ]
+                raw_rl = [
+                    r
+                    for r in all_email
+                    if r.get("rateLimit") and not r.get("unavailable")
+                ]
+                raw_un = [r for r in all_email if r.get("unavailable")]
+
+            # Apply only-found filter (method filtering was removed together
+            # with the old email engine — UserScanner validators carry no
+            # method metadata).
+            only_found = getattr(state, "email_only_found", False)
+            raw_nf = [] if only_found else raw_nf
+            raw_rl = [] if only_found else raw_rl
+            raw_un = [] if only_found else raw_un
+
+            def _email_key(r):
+                return f"{r.get('name', '')} {r.get('domain', '')}"
+
+            found_f = _filter_by_name(raw_f, _email_key)
+            not_found_f = _filter_by_name(raw_nf, _email_key)
+            rate_f = _filter_by_name(raw_rl, _email_key)
+            unavailable_f = _filter_by_name(raw_un, _email_key)
+
+            # A-Z by platform name when the user keeps sorting on; otherwise
+            # Maigret's own arrival order is preserved.
+            if state.sort_results_az:
+                for rows in (found_f, not_found_f, rate_f, unavailable_f):
+                    rows.sort(
+                        key=lambda r: (r.get("name") or "").lower()
+                    )
+            return raw_f, raw_nf, raw_rl, raw_un, found_f, not_found_f, rate_f, unavailable_f
+
+        def _make_email_card(r, key):
             if r.get("exists"):
                 status = "Claimed"
             elif r.get("rateLimit"):
@@ -773,41 +978,33 @@ def ResultsScreen() -> Control:
                 method=r.get("method", ""),
                 rate_limit=r.get("rateLimit", False),
                 frequent_rate_limit=r.get("frequent_rate_limit", False),
+                key=key,
             )
 
-        # Apply only-found filter (method filtering was removed together
-        # with the old email engine — UserScanner validators carry no method metadata)
-        only_found = getattr(state, "email_only_found", False)
-
-        raw_not_found = [] if only_found else raw_not_found
-        raw_rate_limited = [] if only_found else raw_rate_limited
-        raw_unavailable = [] if only_found else raw_unavailable
-
-        email_found_filtered = _filter_by_name(
-            raw_found, lambda r: f"{r.get('name', '')} {r.get('domain', '')}"
+        (
+            raw_found,
+            raw_not_found,
+            raw_rate_limited,
+            raw_unavailable,
+            email_found_filtered,
+            email_not_found_filtered,
+            email_rate_limited_filtered,
+            email_unavailable_filtered,
+        ) = ft.use_memo(
+            _derive_email_lists,
+            [
+                debounced_filter,
+                state.sort_results_az,
+                getattr(state, "email_only_found", False),
+                state.scan_generation,
+                id(active_progress),
+                email_dep_state,
+            ],
         )
-        email_not_found_filtered = _filter_by_name(
-            raw_not_found, lambda r: f"{r.get('name', '')} {r.get('domain', '')}"
-        )
-        email_rate_limited_filtered = _filter_by_name(
-            raw_rate_limited, lambda r: f"{r.get('name', '')} {r.get('domain', '')}"
-        )
-        email_unavailable_filtered = _filter_by_name(
-            raw_unavailable, lambda r: f"{r.get('name', '')} {r.get('domain', '')}"
-        )
 
-        # A-Z by platform name when the user keeps sorting on; otherwise
-        # Maigret's own arrival order is preserved.
-        if state.sort_results_az:
-            email_found_filtered.sort(key=lambda r: (r.get("name") or "").lower())
-            email_not_found_filtered.sort(key=lambda r: (r.get("name") or "").lower())
-            email_rate_limited_filtered.sort(key=lambda r: (r.get("name") or "").lower())
-            email_unavailable_filtered.sort(key=lambda r: (r.get("name") or "").lower())
-
-        # P1-1: active-tab card list memoized on membership — progress
-        # ticks between membership changes skip the O(N) card-tree rebuild.
-        # Exactly one use_memo per branch keeps the hook slot stable across
-        # email↔username mode switches (identical prefix, same hook type).
+        # Active-tab card list reuses unchanged ResultCard controls and
+        # inline-ad slots; exactly one use_memo per branch keeps hook slots
+        # aligned across email/phone/username switches.
         email_specs = [
             (
                 email_found_filtered,
@@ -831,29 +1028,31 @@ def ResultsScreen() -> Control:
             ),
         ]
         email_spec = email_specs[min(tab_index, len(email_specs) - 1)]
-        email_slot = ft.use_memo(
-            lambda: _build_result_list(
-                email_spec[0],
-                email_spec[1],
-                email_spec[2],
-                _make_email_card,
-                debounced_filter,
-                on_refresh=_refresh_results,
-                visible_limit=visible_count,
-                on_load_more=lambda: _load_more(len(email_spec[0])),
-            ),
-            [
-                tab_index,
-                debounced_filter,
-                visible_count,
-                len(raw_found),
-                len(raw_not_found),
-                len(raw_rate_limited),
-                len(raw_unavailable),
-                state.enrichment_version,
-                state.sort_results_az,
-            ],
+        email_cache_scope = (
+            "email",
+            tab_index,
+            debounced_filter,
+            state.sort_results_az,
+            getattr(state, "email_only_found", False),
+            state.scan_generation,
+            id(active_progress),
+            email_dep_state,
         )
+        email_slot = _build_result_list(
+            email_spec[0],
+            email_spec[1],
+            email_spec[2],
+            _make_email_card,
+            debounced_filter,
+            on_refresh=_refresh_results,
+            visible_limit=visible_count,
+            on_load_more=lambda: _load_more(len(email_spec[0])),
+            slot_prefix=f"results-e-{tab_index}",
+            card_cache=card_cache_ref.current,
+            cache_scope=email_cache_scope,
+            key_fn=_email_row_key,
+        )
+        active_has_items = bool(email_spec[0])
         tabs = ft.Tabs(
             selected_index=tab_index,
             length=4,
@@ -951,7 +1150,7 @@ def ResultsScreen() -> Control:
 
     else:
 
-        def _make_username_card(r):
+        def _make_username_card(r, key):
             return ResultCard(
                 site_name=getattr(r, "site_name", "unknown"),
                 status=getattr(r, "status", "Claimed"),
@@ -974,6 +1173,7 @@ def ResultsScreen() -> Control:
                 confidence=getattr(r, "confidence", "") or "",
                 target=getattr(r, "target", "") or "",
                 primary_query=username_view.username or "",
+                key=key,
             )
 
         def _username_filter_key(r):
@@ -994,23 +1194,39 @@ def ResultsScreen() -> Control:
                 parts.extend(str(value) for value in iter_strings(enrich))
             return " ".join(parts)
 
-        found_items = _filter_by_name(username_view.found, _username_filter_key)
-        notfound_items = _filter_by_name(username_view.not_found, _username_filter_key)
-        error_items = _filter_by_name(username_view.errors, _username_filter_key)
-
-        # A-Z by site name when the user keeps sorting on; otherwise keep
-        # Maigret's own result order.
-        if state.sort_results_az:
-            found_items.sort(key=lambda r: (getattr(r, "site_name", "") or "").lower())
-            notfound_items.sort(
-                key=lambda r: (getattr(r, "site_name", "") or "").lower()
+        def _derive_username_lists():
+            found = _filter_by_name(username_view.found, _username_filter_key)
+            not_found = _filter_by_name(
+                username_view.not_found, _username_filter_key
             )
-            error_items.sort(key=lambda r: (getattr(r, "site_name", "") or "").lower())
+            errors = _filter_by_name(username_view.errors, _username_filter_key)
+            # A-Z by site name when the user keeps sorting on; otherwise keep
+            # Maigret's own result order.
+            if state.sort_results_az:
+                for rows in (found, not_found, errors):
+                    rows.sort(
+                        key=lambda r: (
+                            getattr(r, "site_name", "") or ""
+                        ).lower()
+                    )
+            return found, not_found, errors
+
+        found_items, notfound_items, error_items = ft.use_memo(
+            _derive_username_lists,
+            [
+                debounced_filter,
+                state.sort_results_az,
+                state.enrichment_version,
+                state.scan_generation,
+                id(active_progress),
+                len(username_view.found),
+                len(username_view.not_found),
+                len(username_view.errors),
+            ],
+        )
         total = username_view.total
         checked = username_view.checked
 
-        # P1-1: memoized active-tab card list (one use_memo per branch —
-        # hook slot stays stable across email↔username mode switches).
         _empty_title = "No matches" if debounced_filter else "No results yet"
         _empty_msg = (
             f'No results match "{debounced_filter}"'
@@ -1021,28 +1237,31 @@ def ResultsScreen() -> Control:
         active_username_items = username_lists[
             min(tab_index, len(username_lists) - 1)
         ]
-        username_slot = ft.use_memo(
-            lambda: _build_result_list(
-                active_username_items,
-                _empty_title,
-                _empty_msg,
-                _make_username_card,
-                debounced_filter,
-                on_refresh=_refresh_results,
-                visible_limit=visible_count,
-                on_load_more=lambda: _load_more(len(active_username_items)),
-            ),
-            [
-                tab_index,
-                debounced_filter,
-                visible_count,
-                len(username_view.found),
-                len(username_view.not_found),
-                len(username_view.errors),
-                state.enrichment_version,
-                state.sort_results_az,
-            ],
+        username_cache_scope = (
+            "username",
+            tab_index,
+            debounced_filter,
+            state.sort_results_az,
+            state.scan_generation,
+            id(active_progress),
+            state.enrichment_version if tab_index == 0 else 0,
+            username_view.username,
         )
+        username_slot = _build_result_list(
+            active_username_items,
+            _empty_title,
+            _empty_msg,
+            _make_username_card,
+            debounced_filter,
+            on_refresh=_refresh_results,
+            visible_limit=visible_count,
+            on_load_more=lambda: _load_more(len(active_username_items)),
+            slot_prefix=f"results-u-{tab_index}",
+            card_cache=card_cache_ref.current,
+            cache_scope=username_cache_scope,
+            key_fn=_username_row_key,
+        )
+        active_has_items = bool(active_username_items)
 
         tabs = ft.Tabs(
             selected_index=tab_index,
@@ -1275,17 +1494,19 @@ def ResultsScreen() -> Control:
             ),
         )
 
+    controls = [
+        progress_section,
+        phone_meta_card,
+        recursion_note,
+        stats_card,
+        filter_box,
+        tabs,
+    ]
+    if not active_has_items:
+        # Empty / loading / no-match states keep one pinned Small ad.
+        controls.append(build_native_ad(size="small"))
     return ft.Column(
-        controls=[
-            progress_section,
-            phone_meta_card,
-            recursion_note,
-            stats_card,
-            filter_box,
-            tabs,
-            # Pinned bottom slot (cannot scroll past) — Small native ad.
-            build_native_ad(size="small"),
-        ],
+        controls=controls,
         expand=True,
         spacing=0,
     )

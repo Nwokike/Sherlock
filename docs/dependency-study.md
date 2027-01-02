@@ -771,3 +771,43 @@ execution, not written from memory.
   (`_on_connectivity_change` offline→online), with no throttle.
 - Version **2.6.1 / build 19**; `version.json` stays at 2.6.0/build 18 until Play approves
   2.6.1 (repo policy).
+
+---
+
+## 15. 2.6.1 follow-up — inline list ads + Results memo/keying
+
+- **Ad cadence (DDGS/Proot study):** DDGS `insert_history_ads`
+  (`DDGS/src/components/native_ad.py:326-350`) inserts a native ad at 1-based position `p`
+  when `p == total` or (`total > every and p % every == 0`): short lists still get one ad
+  after the last item, longer lists get one every `every` plus a final ad; empty History
+  keeps one pinned Small ad. Sherlock now uses that exact cadence in
+  `insert_list_ads` for **Results** and **Sites** with `every=10` and **History** with
+  `every=5`; sizes alternate **Small → Medium → Small** (owner choice) and controls are
+  pooled per `(slot, size)` (`pooled_native_ad`, unavailable/zero-size controls are never
+  cached; pool cleared from `AdService.close` and at each `AppController.init` page
+  session). Proot's
+  `insert_periodic` never adds an ad after the last row; its Display tab has one Medium
+  ad after Distros, Apps uses `every=10`, Docker Hub search uses `every=5` (short list) —
+  this study informed pooling and alternation, while DDGS supplied the short-list/end
+  fallback.
+- **Where applied:** Results `_build_result_list` (per-tab slot prefixes, footer/counts
+  stay item-based), SitesScreen network rows, HistoryScreen Dismissible rows. The pinned
+  bottom Small ad remains only for empty/loading/error/no-match lists; Home and Settings
+  fixed ad placements are unchanged.
+- **Results rendering optimization:** filtering/sorting is memoized per active mode/list
+  with explicit dependencies (mode, list lengths/content signatures, filter, sort, scan
+  generation, enrichment for username found tab; focused email rechecks replace
+  same-length rows and are caught by the email content signature); inactive-mode
+  resolvers are skipped; `_build_result_list` takes a direct `items[:visible_limit]` slice,
+  reuses unchanged `ResultCard` controls from a component-scoped cache keyed by
+  deterministic row identity (unique suffix on duplicates), and keeps footer counts
+  separate. Result cards/ads/footers carry stable keys for Flet keyed reconciliation.
+  Desktop benchmark (30k Not Found + 150 Found, real `ResultCard`s):
+  before, a 0.5 s progress tick that changed list length rebuilt 150 cards (~0.14 s Python
+  + ~0.09 s diff, 303 ops / ~41 KB patch); after, a tail append with unchanged visible
+  rows costs ~0.007 s render + ~0.006–0.008 s diff (3–5 ops / under 1 KB), and the footer
+  updates to “Showing 150 of … results”; a row entering the top 150 reuses 149/150 cached
+  cards and emits only keyed add/move patches for the shifted window.
+- **Not changed:** Maigret scan engine, timeouts, concurrency defaults, DNS prewarm,
+  storage cache format. Version remains **2.6.1 / build 19**; `version.json` stays at
+  2.6.0/build 18 until Play approval.

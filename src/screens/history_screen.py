@@ -14,9 +14,15 @@ from flet import Control
 
 from components.app_header import AppHeader
 from components.empty_state import EmptyState
-from components.native_ad import build_native_ad
+from components.native_ad import build_native_ad, insert_list_ads
 from core import tokens
-from core.constants import MODE_EMAIL, MODE_PHONE, MODE_USERNAME, STORAGE_HISTORY
+from core.constants import (
+    AD_HISTORY_EVERY,
+    MODE_EMAIL,
+    MODE_PHONE,
+    MODE_USERNAME,
+    STORAGE_HISTORY,
+)
 from core.notify import show_snack
 from core.theme import AppColors
 from state.app_state import AppStateCtx
@@ -349,7 +355,12 @@ def HistoryScreen(banner: Control | None = None) -> Control:
             items.append(tile)
 
         body = ft.ListView(
-            controls=items,
+            controls=insert_list_ads(
+                items,
+                slot_prefix="history",
+                every=AD_HISTORY_EVERY,
+                page=page,
+            ),
             spacing=0,
             expand=True,
             padding=ft.Padding(
@@ -379,13 +390,15 @@ def HistoryScreen(banner: Control | None = None) -> Control:
     if banner:
         header_controls.append(banner)
 
+    controls = [
+        *header_controls,
+        ft.Container(content=body, expand=True),
+    ]
+    if not history:
+        # Empty history keeps one pinned Small ad, like DDGS.
+        controls.append(build_native_ad(size="small"))
     return ft.Column(
-        controls=[
-            *header_controls,
-            ft.Container(content=body, expand=True),
-            # Pinned bottom slot (cannot scroll past) — Small native ad.
-            build_native_ad(size="small"),
-        ],
+        controls=controls,
         expand=True,
         spacing=0,
     )

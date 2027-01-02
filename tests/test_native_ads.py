@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import flet as ft
 import flet_ads as fta
+import pytest
 from flet.components.component import Component, Renderer
 
 import components.native_ad as native_ad
@@ -16,11 +17,24 @@ import screens.home_screen as home_screen
 import screens.results_screen as results_screen
 import screens.settings_screen as settings_screen
 import screens.sites_screen as sites_screen
-from components.native_ad import build_native_ad
-from core.constants import AD_NATIVE_UNIT_ID, MODE_USERNAME
+from components.native_ad import build_native_ad, insert_list_ads, pooled_native_ad
+from core.constants import (
+    AD_HISTORY_EVERY,
+    AD_LIST_EVERY,
+    AD_NATIVE_UNIT_ID,
+    MODE_USERNAME,
+)
 from core.state import state
+from services.sherlock_service import SearchProgress, SiteResult
 from state.app_state import AppStateCtx
 from state.controller_ctx import ControllerMethods, ControllerMethodsCtx
+
+
+@pytest.fixture(autouse=True)
+def _clear_native_ad_pool():
+    native_ad.clear_ad_pool()
+    yield
+    native_ad.clear_ad_pool()
 
 
 class _Platform:
@@ -116,6 +130,95 @@ def test_rebuilt_native_ad_controls_compare_equal():
     assert first.content.on_error is second.content.on_error
 
 
+def test_pooled_native_ad_reuses_slot_and_clears():
+    page = _FakePage(mobile=True)
+    first = pooled_native_ad("sites-0", page, size="small")
+    again = pooled_native_ad("sites-0", page, size="small")
+    assert first is again
+    other_size = pooled_native_ad("sites-0", page, size="medium")
+    other_slot = pooled_native_ad("sites-1", page, size="small")
+    assert other_size is not first
+    assert other_slot is not first
+    native_ad.clear_ad_pool()
+    fresh = pooled_native_ad("sites-0", page, size="small")
+    assert fresh is not first
+
+
+def _ad_positions_and_sizes(rows, output):
+    """Return (1-based item positions after which ads sit, ad template types)."""
+    positions: list[int] = []
+    types: list = []
+    items_seen = 0
+    row_ids = {id(row) for row in rows}
+    for control in output:
+        if id(control) in row_ids:
+            items_seen += 1
+            continue
+        assert isinstance(control, ft.Container)
+        assert isinstance(control.content, fta.NativeAd)
+        positions.append(items_seen)
+        types.append(control.content.template_style.template_type)
+    return positions, types
+
+
+def test_insert_list_ads_matches_ddgs_cadence_and_alternates_from_small():
+    page = _FakePage(mobile=True)
+    small = fta.NativeAdTemplateType.SMALL
+    medium = fta.NativeAdTemplateType.MEDIUM
+
+    assert insert_list_ads([], slot_prefix="empty", page=page) == []
+
+    expectations = [
+        (1, AD_LIST_EVERY, [1], [small]),
+        (5, AD_LIST_EVERY, [5], [small]),
+        (10, AD_LIST_EVERY, [10], [small]),
+        (11, AD_LIST_EVERY, [10, 11], [small, medium]),
+        (12, AD_LIST_EVERY, [10, 12], [small, medium]),
+        (20, AD_LIST_EVERY, [10, 20], [small, medium]),
+        (21, AD_LIST_EVERY, [10, 20, 21], [small, medium, small]),
+        (1, AD_HISTORY_EVERY, [1], [small]),
+        (3, AD_HISTORY_EVERY, [3], [small]),
+        (5, AD_HISTORY_EVERY, [5], [small]),
+        (6, AD_HISTORY_EVERY, [5, 6], [small, medium]),
+        (10, AD_HISTORY_EVERY, [5, 10], [small, medium]),
+        (12, AD_HISTORY_EVERY, [5, 10, 12], [small, medium, small]),
+    ]
+    for count, every, positions, types in expectations:
+        rows = [ft.Text(f"row-{i}") for i in range(count)]
+        output = insert_list_ads(
+            rows,
+            slot_prefix=f"rows-{every}-{count}",
+            every=every,
+            page=page,
+        )
+        got_positions, got_types = _ad_positions_and_sizes(rows, output)
+        assert got_positions == positions, (count, every)
+        assert got_types == types, (count, every)
+
+
+def test_unavailable_mobile_ad_is_not_pooled(monkeypatch):
+    page = _FakePage(mobile=True)
+    monkeypatch.setattr(native_ad, "AD_NATIVE_UNIT_ID", "")
+    out = pooled_native_ad("missing-unit", page, size="small")
+    assert _zero_size(out)
+    assert native_ad._POOL == {}
+
+    monkeypatch.setattr(native_ad, "AD_NATIVE_UNIT_ID", AD_NATIVE_UNIT_ID)
+    monkeypatch.setattr(native_ad, "fta", None)
+    out = pooled_native_ad("no-fta", page, size="small")
+    assert _zero_size(out)
+    assert native_ad._POOL == {}
+
+
+def test_insert_list_ads_stays_hidden_on_desktop():
+    page = _FakePage(mobile=False)
+    rows = [ft.Text("x") for _ in range(11)]
+    output = insert_list_ads(rows, slot_prefix="desktop", page=page)
+    ads = [c for c in output if isinstance(c, ft.Container)]
+    assert len(ads) == 2
+    assert all(_zero_size(ad) for ad in ads)
+
+
 def test_load_and_error_callbacks_are_logged(caplog):
     wrapper = build_native_ad(_FakePage(mobile=True), size="small")
     ad = wrapper.content
@@ -195,25 +298,166 @@ def test_settings_has_eight_alternating_ads(monkeypatch):
     assert calls == ["medium", "small"] * 4
 
 
-def test_pinned_bottom_screens_use_small_ads(monkeypatch):
-    for module in (results_screen, sites_screen, history_screen):
-        calls: list[str] = []
-        _record_ads(monkeypatch, module, calls)
-        if module is results_screen:
-            state.reset_search()
-            state.search_mode = MODE_USERNAME
-            state.current_username = "alice"
-            _mount_screen(lambda: results_screen.ResultsScreen())
-        elif module is sites_screen:
-            state.sites_cache = ["GitHub"]
-            state.sites_tags_map = {"GitHub": ["coding"]}
-            state.sites_total = 1
-            state.sites_all_tags = [("coding", 1)]
-            state.sites_version += 1
-            _mount_screen(lambda: sites_screen.SitesScreen())
-        else:
-            _mount_screen(lambda: history_screen.HistoryScreen())
-        assert calls == ["small"], module.__name__
+def _record_pooled_ads(monkeypatch, calls):
+    def fake_pooled(slot, page=None, *, size="small"):
+        calls.append((slot, size))
+        return ft.Container(width=0, height=0, key=f"test-ad:{slot}")
+
+    monkeypatch.setattr(native_ad, "pooled_native_ad", fake_pooled)
+
+
+def _set_username_results(count: int):
+    state.reset_search()
+    state.search_mode = MODE_USERNAME
+    state.current_username = "alice"
+    found = [
+        SiteResult(
+            site_name=f"Site{i:02d}",
+            url_main="https://x",
+            url_user=f"https://x/{i}",
+            status="Claimed",
+            http_status="200",
+        )
+        for i in range(count)
+    ]
+    progress = SearchProgress(
+        username="alice",
+        total_sites=count,
+        checked_sites=count,
+        found=found,
+        is_running=False,
+    )
+    state.username_progress = progress
+    state.search_progress = progress
+    state.results_tab = 0
+
+
+def _set_sites_cache(names: list[str]):
+    state.sites_cache = names
+    state.sites_tags_map = {name: ["coding"] for name in names}
+    state.sites_tag_index = {"coding": list(names)}
+    state.sites_popular = list(names)
+    state.sites_all_tags = [("coding", len(names))]
+    state.sites_total = len(names)
+    state.sites_version += 1
+    state.sites_loading = False
+    state.sites_error = ""
+
+
+def _history_entries(count: int):
+    return [
+        {
+            "query": f"user{i}",
+            "mode": MODE_USERNAME,
+            "found": 1,
+            "total": 5,
+            "timestamp": "01 Jan 2027",
+        }
+        for i in range(count)
+    ]
+
+
+def test_results_inline_ads_every_10_small_medium_alternation(monkeypatch):
+    _set_username_results(21)
+    calls: list[tuple[str, str]] = []
+    _record_pooled_ads(monkeypatch, calls)
+    _mount_screen(lambda: results_screen.ResultsScreen())
+    assert calls == [
+        ("results-u-0-0", "small"),
+        ("results-u-0-1", "medium"),
+        ("results-u-0-2", "small"),
+    ]
+
+
+def test_results_short_list_gets_one_inline_ad(monkeypatch):
+    _set_username_results(5)
+    calls: list[tuple[str, str]] = []
+    _record_pooled_ads(monkeypatch, calls)
+    _mount_screen(lambda: results_screen.ResultsScreen())
+    assert calls == [("results-u-0-0", "small")]
+
+
+def test_results_empty_keeps_one_pinned_small_ad(monkeypatch):
+    state.reset_search()
+    state.search_mode = MODE_USERNAME
+    state.current_username = "alice"
+    pinned: list[str] = []
+    inline: list[tuple[str, str]] = []
+    _record_ads(monkeypatch, results_screen, pinned)
+    _record_pooled_ads(monkeypatch, inline)
+    _mount_screen(lambda: results_screen.ResultsScreen())
+    assert pinned == ["small"]
+    assert inline == []
+
+
+def test_sites_inline_ads_every_10_small_medium_alternation(monkeypatch):
+    _set_sites_cache([f"Site{i:02d}" for i in range(21)])
+    calls: list[tuple[str, str]] = []
+    _record_pooled_ads(monkeypatch, calls)
+    _mount_screen(lambda: sites_screen.SitesScreen())
+    assert calls == [
+        ("sites-0", "small"),
+        ("sites-1", "medium"),
+        ("sites-2", "small"),
+    ]
+
+
+def test_sites_short_list_gets_one_inline_ad(monkeypatch):
+    _set_sites_cache(["GitHub"])
+    calls: list[tuple[str, str]] = []
+    _record_pooled_ads(monkeypatch, calls)
+    _mount_screen(lambda: sites_screen.SitesScreen())
+    assert calls == [("sites-0", "small")]
+
+
+def test_sites_empty_keeps_one_pinned_small_ad(monkeypatch):
+    _set_sites_cache([])
+    state.sites_loading = True
+    pinned: list[str] = []
+    inline: list[tuple[str, str]] = []
+    _record_ads(monkeypatch, sites_screen, pinned)
+    _record_pooled_ads(monkeypatch, inline)
+    _mount_screen(lambda: sites_screen.SitesScreen())
+    assert pinned == ["small"]
+    assert inline == []
+
+
+def test_history_matches_ddgs_every_5_cadence(monkeypatch):
+    try:
+        state.history = _history_entries(12)
+        calls: list[tuple[str, str]] = []
+        _record_pooled_ads(monkeypatch, calls)
+        _mount_screen(lambda: history_screen.HistoryScreen())
+        assert calls == [
+            ("history-0", "small"),
+            ("history-1", "medium"),
+            ("history-2", "small"),
+        ]
+
+        state.history = _history_entries(6)
+        calls = []
+        _record_pooled_ads(monkeypatch, calls)
+        _mount_screen(lambda: history_screen.HistoryScreen())
+        assert calls == [("history-0", "small"), ("history-1", "medium")]
+
+        state.history = _history_entries(3)
+        calls = []
+        _record_pooled_ads(monkeypatch, calls)
+        _mount_screen(lambda: history_screen.HistoryScreen())
+        assert calls == [("history-0", "small")]
+    finally:
+        state.history = []
+
+
+def test_history_empty_keeps_one_pinned_small_ad(monkeypatch):
+    state.history = []
+    pinned: list[str] = []
+    inline: list[tuple[str, str]] = []
+    _record_ads(monkeypatch, history_screen, pinned)
+    _record_pooled_ads(monkeypatch, inline)
+    _mount_screen(lambda: history_screen.HistoryScreen())
+    assert pinned == ["small"]
+    assert inline == []
 
 
 def test_no_banner_ad_code_remains():

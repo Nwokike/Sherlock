@@ -90,6 +90,7 @@ def ResultCard(
     confidence: str = "",
     target: str = "",
     primary_query: str = "",
+    key: str | None = None,
 ) -> Control:
     """Build a single result tile for the results tabs."""
     icon, icon_color = _status_icon_and_color(status)
@@ -535,6 +536,7 @@ def ResultCard(
                 ),
             )
         ),
+        key=key,
         on_click=_handle_click if is_clickable else None,
         ink=True if is_clickable else False,
     )

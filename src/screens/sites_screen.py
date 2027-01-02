@@ -15,8 +15,9 @@ import flet as ft
 from flet import Control
 
 from components.empty_state import EmptyState
-from components.native_ad import build_native_ad
+from components.native_ad import build_native_ad, insert_list_ads
 from core import tokens
+from core.constants import AD_LIST_EVERY
 from core.geo_utils import get_country_by_tag
 from core.theme import AppColors
 from hooks.use_debounce import use_debounce
@@ -249,6 +250,7 @@ def SitesScreen() -> Control:
                     ],
                     spacing=tokens.SPACE_MD,
                 ),
+                key=f"site:{name}",
                 padding=ft.Padding(
                     left=tokens.SPACE_MD,
                     right=tokens.SPACE_XL,
@@ -378,6 +380,7 @@ def SitesScreen() -> Control:
             )
 
     footer = ft.Container(
+        key="sites-footer",
         content=ft.Text(
             (
                 f"All {len(filtered_names):,} networks shown"
@@ -444,7 +447,14 @@ def SitesScreen() -> Control:
     else:
         body = ft.RefreshIndicator(
             content=ft.ListView(
-                controls=[*items, footer],
+                controls=[
+                    *insert_list_ads(
+                        items,
+                        slot_prefix="sites",
+                        every=AD_LIST_EVERY,
+                    ),
+                    footer,
+                ],
                 spacing=0,
                 expand=True,
                 build_controls_on_demand=True,
@@ -456,16 +466,18 @@ def SitesScreen() -> Control:
             expand=True,
         )
 
+    controls = [
+        search_bar,
+        category_chips,
+        bulk_actions,
+        stats_header,
+        body,
+    ]
+    if not items:
+        # Empty / loading / error / no-match screens keep one pinned Small ad.
+        controls.append(build_native_ad(size="small"))
     return ft.Column(
-        controls=[
-            search_bar,
-            category_chips,
-            bulk_actions,
-            stats_header,
-            body,
-            # Pinned bottom slot (cannot scroll past) — Small native ad.
-            build_native_ad(size="small"),
-        ],
+        controls=controls,
         expand=True,
         spacing=0,
     )

@@ -173,6 +173,74 @@ def test_background_or_inactive_states_do_not_check_for_updates(
     assert not _scheduled_update_checks(controller, fake_page)
 
 
+def test_show_then_resume_in_same_foreground_session_checks_once(fake_page):
+    controller = AppController(fake_page)
+    asyncio.run(
+        controller._on_lifecycle_change(
+            SimpleNamespace(state=ft.AppLifecycleState.SHOW)
+        )
+    )
+    assert len(_scheduled_update_checks(controller, fake_page)) == 1
+
+    fake_page._render_calls.clear()
+    asyncio.run(
+        controller._on_lifecycle_change(
+            SimpleNamespace(state=ft.AppLifecycleState.RESUME)
+        )
+    )
+    assert not _scheduled_update_checks(controller, fake_page)
+
+
+def test_real_background_return_checks_again(fake_page):
+    controller = AppController(fake_page)
+    asyncio.run(
+        controller._on_lifecycle_change(
+            SimpleNamespace(state=ft.AppLifecycleState.RESUME)
+        )
+    )
+    assert len(_scheduled_update_checks(controller, fake_page)) == 1
+
+    fake_page._render_calls.clear()
+    asyncio.run(
+        controller._on_lifecycle_change(
+            SimpleNamespace(state=ft.AppLifecycleState.PAUSE)
+        )
+    )
+    asyncio.run(
+        controller._on_lifecycle_change(
+            SimpleNamespace(state=ft.AppLifecycleState.RESUME)
+        )
+    )
+    assert len(_scheduled_update_checks(controller, fake_page)) == 1
+
+
+def test_inflight_update_check_skips_duplicate_trigger(fake_page):
+    controller = AppController(fake_page)
+
+    async def scenario():
+        started = asyncio.Event()
+        release = asyncio.Event()
+        calls = []
+
+        class SlowUpdateService:
+            async def check_for_update(self):
+                calls.append(1)
+                started.set()
+                await release.wait()
+                return None
+
+        controller.update_service = SlowUpdateService()
+        first = asyncio.create_task(controller.check_for_updates())
+        await started.wait()
+        await controller.check_for_updates()
+        assert len(calls) == 1
+        release.set()
+        await first
+        assert controller._update_check_running is False
+
+    asyncio.run(scenario())
+
+
 def test_connectivity_restore_schedules_update_check(fake_page):
     controller = AppController(fake_page)
     saved = state.is_online

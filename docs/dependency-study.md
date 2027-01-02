@@ -811,3 +811,48 @@ execution, not written from memory.
 - **Not changed:** Maigret scan engine, timeouts, concurrency defaults, DNS prewarm,
   storage cache format. Version remains **2.6.1 / build 19**; `version.json` stays at
   2.6.0/build 18 until Play approval.
+
+---
+
+## 16. 2.6.1 follow-up (2027-01-02) — confidence clarity, DB filter reuse, log cleanup
+
+- **Confidence is a level, not a score:** re-read Maigret 0.6.8
+  `checking.get_confidence()` and the upstream "Confidence levels" docs / PR #3562.
+  High = profile data extracted or the profile marker with no not-found marker; Medium = one
+  marker or the page names the user; Low = status/redirect alone, similar-name search,
+  or error page. The docs explicitly say it describes the page, not the person, is not
+  a probability, and Low does not mean fake. The UI now shows a labelled
+  `CONFIDENCE / HIGH|MEDIUM|LOW` badge, an info button opening a "Confidence levels"
+  dialog, and a matching callout in the username dossier.
+- **Result status badges:** `ResultCard` gained `show_status`; ResultsScreen hides the
+  chip when the tab already implies the status (Found/Not Found, all email and phone
+  tabs) and keeps it only on the username Errors tab, where WAF and Error rows mix.
+  Every tab's status text was previously repeated on every row; email Rate Ltd even
+  showed an "Error" chip. Direct `ResultCard` calls default to showing the chip.
+- **Filter-only DB reloads:** the worker now computes a local source key
+  `(resolved_path, st_mtime_ns, st_size)` and reuses `self._db` when the key matches and
+  `force` is false; remote `http(s)` manifests are never reused, `update_database()`
+  still forces a reload, and failures preserve the previous DB/key. Measured on this
+  desktop with the real 32,109-site DB: compiled-cache unpickle **4.38 s**, one
+  in-memory filter/rank pass **0.067 s** (phone log showed a ~14 s compiled reload).
+- **Tag-filter fingerprint fix:** `_site_load_config()` previously omitted
+  `include_tags` and `exclude_tags`, so settings changes triggered `refresh_sites()`
+  but `load_sites()` returned early without applying them. Both are now in the config
+  fingerprint and passed to the worker; tag changes re-rank the reused DB.
+- **Log aggregation:** JSON parsing is wrapped in a targeted `logging.Filter` on
+  `maigret.sites` that suppresses only shared-engine override warnings (`Site …
+  overrides engine … field …` / `Engine … overrides … for site …`), counts them, and
+  logs one INFO summary. A fresh desktop parse produced **443** such warnings on the
+  bundled DB (MediaWikiJson 418, Mastodon 22, three others); all unrelated warnings and
+  errors pass through. `run_db_health` now passes `_CountingLogger("sherlock.db_health")`
+  to `self_check` (per-site INFO/dict lines go to DEBUG; `_CountingLogger.log` does the
+  same for sub-WARNING levels) and logs one aggregated issue-count INFO line beside the
+  existing final summary; the returned details and health dialog are unchanged.
+- **Update-check coalescing:** `AppController` tracks foreground transitions and an
+  in-flight guard. SHOW+RESUME on one foreground return schedules one check; a real
+  background→foreground return and an offline→online reconnect still schedule checks;
+  no time-based throttle was added. The dialog's manual Check for Updates button still
+  calls `UpdateService` directly.
+- **Not changed:** report exports, Maigret scan engine, scan settings, ad placements.
+  Version remains **2.6.1 / build 19**; `version.json` stays at 2.6.0/build 18 until
+  Play approval.

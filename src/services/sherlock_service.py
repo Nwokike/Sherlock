@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -310,7 +312,7 @@ class _CountingLogger:
     def log(self, level: int, message: object = "", *args, **kwargs) -> None:
         if level >= logging.WARNING:
             self._count(message)
-        self._logger.log(level, message, *args, **kwargs)
+        self._logger.debug(message, *args, **kwargs)
 
 
 class _MaigretQueryNotify:
@@ -868,6 +870,86 @@ class _SitesSnapshot:
     sites_all_tags: list[tuple[str, int]]
     sites_tag_index: dict[str, list[str]] | None
     adult_sites_total: int
+    db_source_key: tuple[Any, ...] | None = None
+
+
+_SITE_OVERRIDE_PATTERNS = (
+    re.compile(
+        r"^Site (?P<site>.+) overrides engine (?P<engine>.+) field (?P<field>\S+)$"
+    ),
+    re.compile(r"^Engine (?P<engine>.+) overrides (?P<field>\S+) for site (?P<site>.+)$"),
+)
+
+
+class _SiteOverrideWarningFilter(logging.Filter):
+    """Suppress per-site shared-engine override warnings and count them.
+
+    Maigret's JSON loader logs one WARNING for every site that customizes a
+    shared engine field (e.g. MediaWikiJson url/url_probe). That is schema
+    normalization noise, not a failure: count it and report one summary after
+    the parse instead of flooding the in-app terminal. Every other warning or
+    error passes through untouched.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.total = 0
+        self.groups: dict[tuple[str, str], int] = {}
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.levelno != logging.WARNING:
+            return True
+        message = record.getMessage()
+        for pattern in _SITE_OVERRIDE_PATTERNS:
+            match = pattern.match(message)
+            if not match:
+                continue
+            key = (
+                match.group("engine").strip(),
+                match.group("field").strip(),
+            )
+            self.total += 1
+            self.groups[key] = self.groups.get(key, 0) + 1
+            return False
+        return True
+
+
+@contextlib.contextmanager
+def _capture_maigret_site_overrides():
+    warning_filter = _SiteOverrideWarningFilter()
+    sites_logger = logging.getLogger("maigret.sites")
+    sites_logger.addFilter(warning_filter)
+    try:
+        yield warning_filter
+    finally:
+        sites_logger.removeFilter(warning_filter)
+
+
+def _format_site_override_summary(warning_filter: _SiteOverrideWarningFilter) -> str:
+    groups = sorted(
+        warning_filter.groups.items(),
+        key=lambda item: (-item[1], item[0][0].lower(), item[0][1].lower()),
+    )
+    shown = ", ".join(
+        f"{engine}.{field} ×{count}" for (engine, field), count in groups[:6]
+    )
+    if len(groups) > 6:
+        shown += f", +{len(groups) - 6} more"
+    return (
+        f"{warning_filter.total} shared-engine site override warning(s) aggregated"
+        + (f" ({shown})" if shown else "")
+    )
+
+
+def _db_source_key(path_arg: str) -> tuple[Any, ...] | None:
+    """Identity of the local DB source; remote manifests are never reused."""
+    if "://" in path_arg:
+        return None
+    try:
+        stat = os.stat(path_arg)
+    except OSError:
+        return None
+    return (path_arg, stat.st_mtime_ns, stat.st_size)
 
 
 def _load_sites_snapshot(
@@ -880,17 +962,21 @@ def _load_sites_snapshot(
     unhealthy: tuple[str, ...],
     include_tags: tuple[str, ...],
     exclude_tags: tuple[str, ...],
+    existing_db: Any | None = None,
+    existing_db_key: tuple[Any, ...] | None = None,
+    force: bool = False,
 ) -> _SitesSnapshot:
     """Load, rank, index and package the Maigret database in a worker thread.
 
     The function reads only its arguments and local files; it never touches
     Flet or observable state, so the UI event loop stays free while the
-    multi-second parse, ranking and index build run.
+    multi-second parse, ranking and index build run. When only filter/ranking
+    settings changed, the already-loaded read-only database is reused instead
+    of unpickling the compiled DB again.
     """
     from services import cache_service
     from services.storage_service import get_storage_dir
 
-    logger.info("Loading Maigret site database...")
     if manifest:
         path_arg = manifest
         logger.info("Using custom manifest database: %s", path_arg)
@@ -907,15 +993,29 @@ def _load_sites_snapshot(
             logger.info("No synced database present — falling back to bundled database")
             path_arg = _resolve_local_db()
 
-    # Layer-1 cache: reuse the pickled database when the source manifest is
-    # unchanged (hybrid mtime-then-SHA256 validation in cache_service). Falls
-    # back to a full parse on any miss.
-    cached = cache_service.try_load_compiled_db(path_arg)
-    if cached is not None:
-        db = cached
+    source_key = _db_source_key(path_arg)
+    if (
+        not force
+        and existing_db is not None
+        and source_key is not None
+        and source_key == existing_db_key
+    ):
+        logger.info("Reusing loaded Maigret database for updated filters")
+        db = existing_db
     else:
-        db = MaigretDatabase().load_from_path(path_arg)
-        cache_service.save_compiled_db(path_arg, db)
+        logger.info("Loading Maigret site database...")
+        # Layer-1 cache: reuse the pickled database when the source manifest is
+        # unchanged (hybrid mtime-then-SHA256 validation in cache_service).
+        # Falls back to a full parse on any miss.
+        cached = cache_service.try_load_compiled_db(path_arg)
+        if cached is not None:
+            db = cached
+        else:
+            with _capture_maigret_site_overrides() as overrides:
+                db = MaigretDatabase().load_from_path(path_arg)
+            if overrides.total:
+                logger.info("Maigret DB: %s", _format_site_override_summary(overrides))
+            cache_service.save_compiled_db(path_arg, db)
 
     # Build sites dict according to NSFW & exclusion settings and scan depth
     from core.constants import depth_limit
@@ -1013,6 +1113,7 @@ def _load_sites_snapshot(
         sites_all_tags=all_tags,
         sites_tag_index=tag_index,
         adult_sites_total=adult_sites_total,
+        db_source_key=source_key,
     )
 
 
@@ -1025,6 +1126,7 @@ class SherlockService:
         self._search_task: asyncio.Task | None = None
         self._progress: SearchProgress | None = None
         self._db: Any | None = None
+        self._db_source_key: tuple[Any, ...] | None = None
         self._sites_dict: dict[str, Any] = {}
         self._total_sites: int = 0
         self._last_config: tuple | None = None
@@ -1046,6 +1148,8 @@ class SherlockService:
             state.nsfw_enabled,
             state.scan_depth,
             tuple(state.unhealthy_sites or ()),
+            tuple(str(tag) for tag in (state.include_tags or ()) if tag),
+            tuple(str(tag) for tag in (state.exclude_tags or ()) if tag),
         )
 
     async def load_sites(self, force: bool = False) -> int:
@@ -1091,16 +1195,11 @@ class SherlockService:
                 nsfw_enabled=config[3],
                 scan_depth=config[4],
                 unhealthy=config[5],
-                include_tags=tuple(
-                    tag
-                    for tag in (getattr(state, "include_tags", None) or [])
-                    if tag
-                ),
-                exclude_tags=tuple(
-                    tag
-                    for tag in (getattr(state, "exclude_tags", None) or [])
-                    if tag
-                ),
+                include_tags=config[6],
+                exclude_tags=config[7],
+                existing_db=self._db,
+                existing_db_key=self._db_source_key,
+                force=force,
             )
         except Exception as e:
             logger.error("Failed to load site database: %s", e)
@@ -1112,6 +1211,7 @@ class SherlockService:
         # bumping sites_version last re-renders subscribed screens once with
         # the complete snapshot.
         self._db = snapshot.db
+        self._db_source_key = snapshot.db_source_key
         self._sites_dict = snapshot.sites_dict
         self._total_sites = snapshot.total
         self._last_config = config
@@ -1411,10 +1511,11 @@ class SherlockService:
             logger.info(
                 "DB health: probing %d/%d sites...", len(site_data), len(candidates)
             )
+            probe_log = _CountingLogger("sherlock.db_health")
             res = await self_check(
                 self._db,
                 site_data,
-                logger,
+                probe_log,
                 silent=True,
                 max_connections=10,
                 no_progressbar=True,
@@ -1422,6 +1523,14 @@ class SherlockService:
                 proxy=(getattr(state, "proxy_url", "") or "") or None,
                 cookies=(getattr(state, "cookies_path", "") or "") or None,
             )
+            if probe_log.counts:
+                issue_summary = ", ".join(
+                    f"{name} ×{count}"
+                    for name, count in sorted(
+                        probe_log.counts.items(), key=lambda item: -item[1]
+                    )[:6]
+                )
+                logger.info("DB health issues: %s", issue_summary)
             results = res.get("results", []) if isinstance(res, dict) else []
             flagged = [r for r in results if r.get("issues")]
             summary = {

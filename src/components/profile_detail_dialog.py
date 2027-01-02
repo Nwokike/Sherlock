@@ -13,6 +13,7 @@ import logging
 
 import flet as ft
 
+from components.confidence_badge import confidence_notice
 from components.field_section import render_sections
 from core import tokens
 from core.constants import ERR_OPEN_URL
@@ -226,9 +227,12 @@ def _dialog(
     model: dict,
     actions: list[ft.Control],
     empty_hint: str,
+    notice: ft.Control | None = None,
 ) -> None:
     sections = render_sections(build_sections(model), page)
     body: list[ft.Control] = [hero]
+    if notice is not None:
+        body.append(notice)
     if sections:
         body.extend(sections)
     else:
@@ -552,6 +556,9 @@ def _username_dossier(
     if ids_data:
         merged["extracted_ids"] = ids_data
 
+    is_claimed = status == "Claimed"
+    is_available = status in ("Available", "Illegal")
+
     metadata: dict = dict(extra or {})
     scan: dict = {}
     if http_status:
@@ -570,10 +577,12 @@ def _username_dossier(
         scan["context"] = context
     if keyword_hit:
         scan["keyword_match"] = True
+    confidence_control = None
     confidence_label = str(confidence or "").strip().lower()
     if confidence_label:
         metadata.pop("confidence", None)
-        scan["confidence"] = confidence_label.title()
+        if is_claimed:
+            confidence_control = confidence_notice(confidence_label)
     if scan:
         metadata["scan"] = {**metadata.get("scan", {}), **scan}
     if metadata:
@@ -581,9 +590,6 @@ def _username_dossier(
 
     preview = identity_preview(merged)
     display_name = _stringify(preview["name"] or target_query or site_name)
-
-    is_claimed = status == "Claimed"
-    is_available = status in ("Available", "Illegal")
     title = (
         "Confirmed Profile Dossier"
         if is_claimed
@@ -642,6 +648,7 @@ def _username_dossier(
         ),
         model=merged,
         actions=actions,
+        notice=confidence_control,
         empty_hint=(
             "Profile confirmed on platform. Tap Open Profile to view."
             if is_claimed

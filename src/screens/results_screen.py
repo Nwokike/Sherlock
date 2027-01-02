@@ -19,6 +19,7 @@ from typing import NamedTuple
 import flet as ft
 from flet import Control
 
+from components.confidence_badge import show_confidence_help
 from components.native_ad import build_native_ad, insert_list_ads
 from components.profile_detail_dialog import show_profile_detail_dialog
 from components.result_card import ResultCard
@@ -731,6 +732,7 @@ def ResultsScreen() -> Control:
                     "reason": getattr(r, "reason", ""),
                 },
                 primary_query=phone_view.phone,
+                show_status=False,
                 key=key,
             )
 
@@ -978,6 +980,7 @@ def ResultsScreen() -> Control:
                 method=r.get("method", ""),
                 rate_limit=r.get("rateLimit", False),
                 frequent_rate_limit=r.get("frequent_rate_limit", False),
+                show_status=False,
                 key=key,
             )
 
@@ -1151,9 +1154,10 @@ def ResultsScreen() -> Control:
     else:
 
         def _make_username_card(r, key):
+            status = getattr(r, "status", "Claimed")
             return ResultCard(
                 site_name=getattr(r, "site_name", "unknown"),
-                status=getattr(r, "status", "Claimed"),
+                status=status,
                 url_user=getattr(r, "url_user", None),
                 url_main=getattr(r, "url_main", None),
                 query_time=getattr(r, "query_time", None),
@@ -1173,6 +1177,9 @@ def ResultsScreen() -> Control:
                 confidence=getattr(r, "confidence", "") or "",
                 target=getattr(r, "target", "") or "",
                 primary_query=username_view.username or "",
+                # The tab already states the status; only the mixed Errors tab
+                # needs the per-row WAF/Error chip.
+                show_status=tab_index == 2,
                 key=key,
             )
 
@@ -1371,19 +1378,43 @@ def ResultsScreen() -> Control:
             else "Filter by network, domain, tag, or name..."
         )
     )
+    filter_field = ft.TextField(
+        text_input_action=ft.TextInputAction.SEARCH,
+        value=filter_query,
+        hint_text=filter_hint,
+        prefix_icon=ft.Icons.FILTER_LIST_ROUNDED,
+        bgcolor=ft.Colors.SURFACE,
+        filled=True,
+        on_change=lambda e: set_filter_query(e.control.value),
+        text_size=tokens.FONT_SM,
+        content_padding=tokens.SPACE_SM,
+        height=44,
+    )
+
+    def _open_confidence_help(_e=None):
+        try:
+            show_confidence_help()
+        except Exception:
+            logger.debug("Confidence help dialog failed", exc_info=True)
+
+    filter_content: Control = filter_field
+    if not is_email_mode and not is_phone_mode:
+        filter_content = ft.Row(
+            controls=[
+                ft.Container(content=filter_field, expand=True),
+                ft.IconButton(
+                    icon=ft.Icons.INFO_OUTLINE_ROUNDED,
+                    icon_size=20,
+                    icon_color=AppColors.PRIMARY,
+                    tooltip="What do confidence levels mean?",
+                    on_click=_open_confidence_help,
+                ),
+            ],
+            spacing=tokens.SPACE_XS,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
     filter_box = ft.Container(
-        content=ft.TextField(
-            text_input_action=ft.TextInputAction.SEARCH,
-            value=filter_query,
-            hint_text=filter_hint,
-            prefix_icon=ft.Icons.FILTER_LIST_ROUNDED,
-            bgcolor=ft.Colors.SURFACE,
-            filled=True,
-            on_change=lambda e: set_filter_query(e.control.value),
-            text_size=tokens.FONT_SM,
-            content_padding=tokens.SPACE_SM,
-            height=44,
-        ),
+        content=filter_content,
         padding=ft.Padding(
             left=tokens.SPACE_XL,
             right=tokens.SPACE_XL,

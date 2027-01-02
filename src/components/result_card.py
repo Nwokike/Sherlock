@@ -16,6 +16,7 @@ from collections.abc import Callable
 import flet as ft
 from flet import Control
 
+from components.confidence_badge import confidence_badge
 from core import tokens
 from core.fields import preview
 from core.geo_utils import get_site_country, resolve_location
@@ -90,6 +91,7 @@ def ResultCard(
     confidence: str = "",
     target: str = "",
     primary_query: str = "",
+    show_status: bool = True,
     key: str | None = None,
 ) -> Control:
     """Build a single result tile for the results tabs."""
@@ -454,33 +456,10 @@ def ResultCard(
             ft.Colors.with_opacity(tokens.OPACITY_LIGHT, err_chip_color),
         )
 
-    # Maigret 0.6.8 evidence level on claimed matches (high/medium/low).
-    # Shown as-is — never used to hide or suppress a result.
-    confidence_chip: ft.Container | None = None
-    confidence_label = str(confidence or "").strip().lower()
-    if status == "Claimed" and confidence_label:
-        confidence_color = (
-            AppColors.SUCCESS
-            if confidence_label == "high"
-            else (
-                AppColors.PRIMARY
-                if confidence_label == "medium"
-                else (
-                    AppColors.WARNING
-                    if confidence_label == "low"
-                    else ft.Colors.ON_SURFACE_VARIANT
-                )
-            )
-        )
-        confidence_chip = _chip(
-            confidence_label.upper(),
-            confidence_color,
-            ft.Colors.with_opacity(0.1, confidence_color),
-            tooltip=(
-                f"Maigret confidence: {confidence_label} — upstream evidence "
-                "level for this claimed profile"
-            ),
-        )
+    # Maigret 0.6.8 confidence level on claimed matches (high/medium/low).
+    # Labelled and explained in the badge itself — never used to hide or
+    # suppress a result.
+    confidence_chip = confidence_badge(confidence) if status == "Claimed" else None
 
     detail_column = ft.Column(
         controls=[
@@ -517,7 +496,7 @@ def ResultCard(
                 detail_column,
                 *([error_chip] if error_chip is not None else []),
                 *([confidence_chip] if confidence_chip is not None else []),
-                _chip(chip_label, chip_color, chip_bg),
+                *([_chip(chip_label, chip_color, chip_bg)] if show_status else []),
             ],
             spacing=tokens.SPACE_MD,
             vertical_alignment=ft.CrossAxisAlignment.START,

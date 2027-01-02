@@ -260,6 +260,11 @@ class AppController:
         # A focused email re-check renders the existing full result set while
         # it runs; its one-validator progress must not blank the tabs.
         self._focused_email_scan = False
+        # Foreground tracking + update-check coalescing. Android can emit
+        # SHOW and RESUME together on one return; only a real transition into
+        # the foreground should start an update check.
+        self._foreground = False
+        self._update_check_running = False
 
     # --- Lifecycle ----------------------------------------------------
 
@@ -502,6 +507,9 @@ class AppController:
         self.page.services.append(self.connectivity)
         self.page.run_task(self._init_connectivity)
         self.page.on_app_lifecycle_state_change = self._on_lifecycle_change
+        # The app starts foreground: the platform's initial SHOW/RESUME is not
+        # a return from background and must not double the startup check.
+        self._foreground = True
 
         # Android foreground service + notification + screen wake lock. The
         # service is page-bound; the center is process-global so work started
@@ -2782,19 +2790,26 @@ class AppController:
         """Query version.json on GitHub for updates/announcements."""
         if not self.update_service:
             return
-        update_info = await self.update_service.check_for_update()
-        if update_info:
-            state.update_available = True
-            state.update_data = update_info
-            binding.notify()
-            if update_info.get("mandatory"):
-                self.open_update_dialog()
-            try:
-                self.page.update()
-            except Exception:
-                pass
-        elif notify_if_latest:
-            self._show_snack(f"Sherlock v{APP_VERSION} is up to date!")
+        if self._update_check_running:
+            logger.debug("Update check already in flight — skipping duplicate trigger")
+            return
+        self._update_check_running = True
+        try:
+            update_info = await self.update_service.check_for_update()
+            if update_info:
+                state.update_available = True
+                state.update_data = update_info
+                binding.notify()
+                if update_info.get("mandatory"):
+                    self.open_update_dialog()
+                try:
+                    self.page.update()
+                except Exception:
+                    pass
+            elif notify_if_latest:
+                self._show_snack(f"Sherlock v{APP_VERSION} is up to date!")
+        finally:
+            self._update_check_running = False
 
     # --- Errors -------------------------------------------------------
 
@@ -2845,6 +2860,8 @@ class AppController:
             ft.AppLifecycleState.PAUSE,
             ft.AppLifecycleState.DETACH,
         )
+        if background:
+            self._foreground = False
         self._ai_router_background = background
         if e.state == ft.AppLifecycleState.DETACH and self.notifications is not None:
             center.activity_destroyed(self.notifications)
@@ -2854,7 +2871,11 @@ class AppController:
             logger.debug("notification visibility update failed: %s", exc)
         if background:
             return
-        if e.state in (ft.AppLifecycleState.RESUME, ft.AppLifecycleState.SHOW):
+        if e.state in (
+            ft.AppLifecycleState.RESUME,
+            ft.AppLifecycleState.SHOW,
+        ) and not self._foreground:
+            self._foreground = True
             self.page.run_task(self.check_for_updates)
         if not self.connectivity:
             return

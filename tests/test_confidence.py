@@ -15,6 +15,10 @@ from app_shell import (
     _username_csv_bytes,
     _username_json_bytes,
 )
+from components.confidence_badge import (
+    CONFIDENCE_CAVEAT,
+    show_confidence_help,
+)
 from components.profile_detail_dialog import show_profile_detail_dialog
 from components.result_card import ResultCard
 from core.constants import MODE_USERNAME
@@ -103,33 +107,84 @@ def test_query_notify_maps_confidence(raw, expected):
         assert "confidence" not in found.extra
 
 
-@pytest.mark.parametrize("level", ["high", "medium", "low"])
-def test_result_card_shows_confidence_chip_for_claimed_only(level):
+@pytest.mark.parametrize(
+    ("level", "summary"),
+    [
+        ("high", "Looks like a real profile"),
+        ("medium", "Probably a real profile"),
+        ("low", "Unverified — check manually"),
+    ],
+)
+def test_result_card_shows_labelled_confidence_badge_for_claimed_only(level, summary):
     claimed = ResultCard(
         site_name="GitHub",
         status="Claimed",
         url_user="https://github.com/alice",
         confidence=level,
     )
-    assert level.upper() in [t.value for t in walk_texts(claimed)]
+    texts = [t.value for t in walk_texts(claimed)]
+    assert "CONFIDENCE" in texts
+    assert level.upper() in texts
+    # Direct ResultCard calls keep the status chip unless the screen hides it.
+    assert "Claimed" in texts
     tooltips = [
         str(getattr(control, "tooltip", "") or "")
         for control in _iter_controls(claimed)
     ]
     assert any(
-        f"Maigret confidence: {level}" in tip and "upstream evidence" in tip
-        for tip in tooltips
+        f"{level.title()} confidence — {summary}" in tip for tip in tooltips
     )
+
+    hidden_status = ResultCard(
+        site_name="GitHub",
+        status="Claimed",
+        confidence=level,
+        show_status=False,
+    )
+    hidden_texts = [t.value for t in walk_texts(hidden_status)]
+    assert "Claimed" not in hidden_texts
+    assert "CONFIDENCE" in hidden_texts
 
     available = ResultCard(
         site_name="GitHub",
         status="Available",
         confidence=level,
     )
-    assert level.upper() not in [t.value for t in walk_texts(available)]
+    available_texts = [t.value for t in walk_texts(available)]
+    assert "CONFIDENCE" not in available_texts
+    assert level.upper() not in available_texts
 
 
-def test_profile_dossier_renders_confidence_scan_metadata():
+def test_confidence_help_dialog_explains_all_levels_and_caveats():
+    class MockPage:
+        def __init__(self):
+            self.platform = ft.PagePlatform.ANDROID
+            self.width = 390
+            self.dialog = None
+
+        def show_dialog(self, dlg):
+            self.dialog = dlg
+
+        def pop_dialog(self):
+            self.dialog = None
+
+    page = MockPage()
+    show_confidence_help(page)
+    assert isinstance(page.dialog, ft.AlertDialog)
+    texts = [str(t.value) for t in walk_texts(page.dialog) if t.value is not None]
+    joined = "\n".join(texts)
+    assert "Confidence levels" in joined
+    assert "HIGH" in joined and "MEDIUM" in joined and "LOW" in joined
+    assert "Looks like a real profile" in joined
+    assert "Probably a real profile" in joined
+    assert "Unverified — check manually" in joined
+    assert "Low does not mean fake" in joined
+    assert CONFIDENCE_CAVEAT in joined
+    close = [c for c in _iter_controls(page.dialog) if isinstance(c, ft.TextButton)]
+    assert any(getattr(btn.content, "value", btn.content) == "Close" for btn in close)
+
+
+def test_profile_dossier_renders_confidence_notice():
     class MockPage:
         def __init__(self):
             self.platform = ft.PagePlatform.ANDROID
@@ -157,8 +212,10 @@ def test_profile_dossier_renders_confidence_scan_metadata():
     )
     assert page.dialog is not None
     texts = [str(t.value) for t in walk_texts(page.dialog) if t.value is not None]
-    assert any("Confidence" in t for t in texts)
-    assert any(t.strip() == "High" for t in texts)
+    joined = "\n".join(texts)
+    assert "Confidence: High" in joined
+    assert "Profile data was extracted" in joined
+    assert "not who the person is" in joined
 
 
 def test_confidence_label_preserves_upstream_and_handles_legacy():

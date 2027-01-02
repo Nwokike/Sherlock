@@ -118,14 +118,7 @@ def test_concurrent_database_loads_share_one_parse(monkeypatch):
             await asyncio.sleep(0.02)
             service._sites_dict = {"one": object()}
             service._total_sites = 1
-            service._last_config = (
-                state.custom_manifest.strip() if state.custom_manifest else "",
-                state.use_local_db,
-                state.ignore_exclusions,
-                state.nsfw_enabled,
-                state.scan_depth,
-                tuple(state.unhealthy_sites or ()),
-            )
+            service._last_config = service._site_load_config(state)
             return 1
 
         monkeypatch.setattr(service, "_load_sites_unlocked", fake_load)
